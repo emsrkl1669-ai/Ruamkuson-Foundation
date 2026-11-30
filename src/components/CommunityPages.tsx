@@ -12,6 +12,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Plus,
+  FolderOpen,
+  Clock,
+  Video,
+  ArrowLeft,
+  Download,
+  Lock,
 } from 'lucide-react';
 import type {
   PublicAppState,
@@ -21,10 +27,17 @@ import type {
   AnnualEvent,
   GalleryItem,
   GalleryCategory,
+  PhotoAlbum,
   AdminSectionId,
 } from '../types';
-import { formatThaiDate, isSafeUrl } from '../lib/api';
+import { buildDownloadUrl, formatThaiDate, isSafeUrl } from '../lib/api';
 import { PageHeader, ImageWithFallback, Modal } from './SharedUI';
+import {
+  LightboxGallery,
+  MediaSlider,
+  UniversalVideoPlayer,
+  type LightboxItem,
+} from './MediaComponents';
 
 interface CommunityPagesProps {
   state: PublicAppState;
@@ -41,6 +54,34 @@ export const NewsPage: React.FC<CommunityPagesProps> = ({
   onOpenAdminSection,
 }) => {
   const [selectedNews, setSelectedNews] = useState<NewsItem | null>(null);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
+  const sortedNews = useMemo(() => {
+    return [...state.news].sort((a, b) => {
+      const pinDiff = (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0);
+      if (pinDiff !== 0) return pinDiff;
+      return b.publishedAt.localeCompare(a.publishedAt);
+    });
+  }, [state.news]);
+
+  const selectedImages = useMemo(() => {
+    if (!selectedNews) return [];
+    const urls = [selectedNews.coverImageUrl, ...selectedNews.galleryUrls].filter((u) =>
+      isSafeUrl(u)
+    );
+    return Array.from(new Set(urls));
+  }, [selectedNews]);
+
+  const selectedLightboxItems: LightboxItem[] = useMemo(() => {
+    if (!selectedNews) return [];
+    return selectedImages.map((url, idx) => ({
+      title: `${selectedNews.title} (${idx + 1}/${selectedImages.length})`,
+      imageUrl: url,
+      category: 'ข่าวประชาสัมพันธ์',
+      eventDate: selectedNews.publishedAt,
+      allowDownload: true,
+    }));
+  }, [selectedNews, selectedImages]);
 
   return (
     <div className="w-full">
@@ -53,7 +94,7 @@ export const NewsPage: React.FC<CommunityPagesProps> = ({
       />
 
       <section className="w-full py-10 px-4 sm:px-6 lg:px-10 xl:px-14 bg-slate-50">
-        {state.news.length === 0 ? (
+        {sortedNews.length === 0 ? (
           <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-4">
             <p className="text-slate-600 text-base">ยังไม่มีข่าวประชาสัมพันธ์ในขณะนี้</p>
             {isAdminAuthenticated && (
@@ -69,47 +110,76 @@ export const NewsPage: React.FC<CommunityPagesProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {state.news.map((item) => (
-              <article
-                key={item.id}
-                onClick={() => setSelectedNews(item)}
-                className="bg-white border border-slate-200 rounded-xl overflow-hidden hover:border-slate-300 hover:shadow-md transition-all cursor-pointer flex flex-col"
-              >
-                <div className="aspect-[16/10] w-full bg-slate-100 overflow-hidden">
-                  <ImageWithFallback
-                    src={item.coverImageUrl}
-                    alt={item.title}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
-                      <span className="tabular-nums">{formatThaiDate(item.publishedAt)}</span>
-                      {item.authorName && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>{item.authorName}</span>
-                        </>
-                      )}
-                    </div>
-                    <h2 className="text-lg font-bold text-[#0B1F3A] line-clamp-2">{item.title}</h2>
-                    <p className="text-sm text-slate-600 line-clamp-3 leading-relaxed">
-                      {item.summary || item.content}
-                    </p>
-                  </div>
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[#C81E1E]">อ่านรายละเอียดข่าว →</span>
-                    {item.pdfUrl && (
-                      <span className="inline-flex items-center gap-1 text-slate-500">
-                        <FileText className="w-3.5 h-3.5" />
-                        <span>มีเอกสาร PDF</span>
+            {sortedNews.map((item) => {
+              const photoCount = Array.from(
+                new Set([item.coverImageUrl, ...item.galleryUrls].filter((u) => isSafeUrl(u)))
+              ).length;
+              return (
+                <article
+                  key={item.id}
+                  onClick={() => setSelectedNews(item)}
+                  className={`bg-white border rounded-xl overflow-hidden hover:shadow-md transition-all cursor-pointer flex flex-col ${
+                    item.isPinned
+                      ? 'border-red-300 ring-1 ring-red-100'
+                      : 'border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  <div className="aspect-[16/10] w-full bg-slate-100 overflow-hidden relative">
+                    <ImageWithFallback
+                      src={item.coverImageUrl || item.galleryUrls[0]}
+                      alt={item.title}
+                      className="w-full h-full object-cover"
+                    />
+                    {item.isPinned && (
+                      <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#C81E1E] text-white text-xs font-semibold shadow">
+                        <Pin className="w-3 h-3" />
+                        <span>ข่าวปักหมุด</span>
                       </span>
                     )}
                   </div>
-                </div>
-              </article>
-            ))}
+                  <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span className="tabular-nums">{formatThaiDate(item.publishedAt)}</span>
+                        {item.authorName && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{item.authorName}</span>
+                          </>
+                        )}
+                        {photoCount > 1 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="tabular-nums">{photoCount} ภาพ</span>
+                          </>
+                        )}
+                      </div>
+                      <h2 className="text-lg font-bold text-[#0B1F3A] line-clamp-2">{item.title}</h2>
+                      <p className="text-sm text-slate-600 line-clamp-3 leading-relaxed">
+                        {item.summary || item.content}
+                      </p>
+                    </div>
+                    <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+                      <span className="font-semibold text-[#C81E1E]">อ่านรายละเอียดข่าว →</span>
+                      <div className="flex items-center gap-3 text-slate-500">
+                        {item.videoUrl && (
+                          <span className="inline-flex items-center gap-1">
+                            <Video className="w-3.5 h-3.5" />
+                            <span>วิดีโอ</span>
+                          </span>
+                        )}
+                        {item.pdfUrl && (
+                          <span className="inline-flex items-center gap-1">
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>PDF</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
       </section>
@@ -118,18 +188,28 @@ export const NewsPage: React.FC<CommunityPagesProps> = ({
         open={Boolean(selectedNews)}
         onClose={() => setSelectedNews(null)}
         title={selectedNews?.title || 'ข่าวประชาสัมพันธ์'}
-        maxWidthClass="max-w-3xl"
+        maxWidthClass="max-w-4xl"
       >
         {selectedNews && (
           <div className="space-y-5">
-            {selectedNews.coverImageUrl && (
-              <ImageWithFallback
-                src={selectedNews.coverImageUrl}
-                alt={selectedNews.title}
-                className="w-full max-h-96 object-cover rounded-xl border border-slate-200"
+            {selectedImages.length > 0 && (
+              <MediaSlider
+                images={selectedImages}
+                title={selectedNews.title}
+                onOpenLightbox={(idx) => setLightboxIndex(idx)}
               />
             )}
+
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 border-b border-slate-200 pb-3">
+              {selectedNews.isPinned && (
+                <>
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#C81E1E]">
+                    <Pin className="w-3.5 h-3.5" />
+                    <span>ข่าวปักหมุด</span>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
               <span className="tabular-nums">เผยแพร่เมื่อ {formatThaiDate(selectedNews.publishedAt)}</span>
               {selectedNews.authorName && (
                 <>
@@ -138,26 +218,27 @@ export const NewsPage: React.FC<CommunityPagesProps> = ({
                 </>
               )}
             </div>
+
             <p className="text-base text-slate-800 leading-relaxed whitespace-pre-line">
               {selectedNews.content || selectedNews.summary}
             </p>
-            {selectedNews.galleryUrls.length > 0 && (
+
+            {selectedNews.videoUrl && isSafeUrl(selectedNews.videoUrl) && (
               <div className="space-y-2 pt-2">
-                <h4 className="text-sm font-bold text-[#0B1F3A]">ภาพประกอบข่าว</h4>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  {selectedNews.galleryUrls.map((url, idx) => (
-                    <ImageWithFallback
-                      key={idx}
-                      src={url}
-                      alt={`${selectedNews.title} ภาพที่ ${idx + 1}`}
-                      className="w-full aspect-[4/3] object-cover rounded-lg border border-slate-200"
-                    />
-                  ))}
-                </div>
+                <h4 className="text-sm font-bold text-[#0B1F3A] flex items-center gap-1.5">
+                  <Video className="w-4 h-4 text-[#C81E1E]" />
+                  <span>วิดีโอประกอบข่าว</span>
+                </h4>
+                <UniversalVideoPlayer
+                  url={selectedNews.videoUrl}
+                  posterUrl={selectedNews.coverImageUrl}
+                  title={selectedNews.title}
+                />
               </div>
             )}
+
             {selectedNews.pdfUrl && isSafeUrl(selectedNews.pdfUrl) && (
-              <div className="pt-3 border-t border-slate-200">
+              <div className="pt-3 border-t border-slate-200 flex flex-wrap gap-3">
                 <a
                   href={selectedNews.pdfUrl}
                   target="_blank"
@@ -165,13 +246,28 @@ export const NewsPage: React.FC<CommunityPagesProps> = ({
                   className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0B1F3A] text-white text-sm font-medium rounded-lg hover:bg-[#122D52]"
                 >
                   <FileText className="w-4 h-4" />
-                  <span>เปิด / ดาวน์โหลดเอกสารแนบ (PDF)</span>
+                  <span>เปิดอ่านเอกสารแนบ (PDF)</span>
+                </a>
+                <a
+                  href={buildDownloadUrl(selectedNews.pdfUrl, `${selectedNews.title.slice(0, 40)}.pdf`)}
+                  download
+                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-medium rounded-lg"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>ดาวน์โหลด PDF</span>
                 </a>
               </div>
             )}
           </div>
         )}
       </Modal>
+
+      <LightboxGallery
+        items={selectedLightboxItems}
+        initialIndex={lightboxIndex ?? 0}
+        open={lightboxIndex !== null}
+        onClose={() => setLightboxIndex(null)}
+      />
     </div>
   );
 };
@@ -198,6 +294,7 @@ export const ActivitiesPage: React.FC<CommunityPagesProps> = ({
   const [viewMode, setViewMode] = useState<'timeline' | 'cards' | 'gallery'>('timeline');
   const [catFilter, setCatFilter] = useState<string>('ALL');
   const [selectedActivity, setSelectedActivity] = useState<ActivityItem | null>(null);
+  const [lightboxState, setLightboxState] = useState<{ items: LightboxItem[]; index: number } | null>(null);
 
   const filtered = useMemo(() => {
     const list =
@@ -206,6 +303,44 @@ export const ActivitiesPage: React.FC<CommunityPagesProps> = ({
         : state.activities.filter((a) => a.category === catFilter);
     return [...list].sort((a, b) => b.eventDate.localeCompare(a.eventDate));
   }, [state.activities, catFilter]);
+
+  const galleryItems = useMemo(() => {
+    const list: { act: ActivityItem; url: string; lightbox: LightboxItem }[] = [];
+    for (const act of filtered) {
+      for (const url of act.galleryUrls) {
+        if (!isSafeUrl(url)) continue;
+        list.push({
+          act,
+          url,
+          lightbox: {
+            title: act.title,
+            imageUrl: url,
+            description: act.description,
+            category: act.category,
+            eventDate: act.eventDate,
+            allowDownload: true,
+          },
+        });
+      }
+    }
+    return list;
+  }, [filtered]);
+
+  const openActivityLightbox = (act: ActivityItem, startIdx = 0) => {
+    const items: LightboxItem[] = act.galleryUrls
+      .filter((u) => isSafeUrl(u))
+      .map((u) => ({
+        title: act.title,
+        imageUrl: u,
+        description: act.description,
+        category: act.category,
+        eventDate: act.eventDate,
+        allowDownload: true,
+      }));
+    if (items.length > 0) {
+      setLightboxState({ items, index: startIdx });
+    }
+  };
 
   return (
     <div className="w-full">
@@ -287,7 +422,7 @@ export const ActivitiesPage: React.FC<CommunityPagesProps> = ({
             ยังไม่มีกิจกรรมในหมวดหมู่นี้
           </div>
         ) : viewMode === 'timeline' ? (
-          /* Facebook-like Timeline Feed */
+          /* Timeline Feed */
           <div className="max-w-4xl mx-auto space-y-6">
             {filtered.map((act) => (
               <article
@@ -296,10 +431,19 @@ export const ActivitiesPage: React.FC<CommunityPagesProps> = ({
               >
                 <div className="p-5 sm:p-6 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                       <span className="font-semibold text-[#C81E1E]">{act.category}</span>
                       <span aria-hidden="true">·</span>
                       <span className="tabular-nums">{formatThaiDate(act.eventDate)}</span>
+                      {act.eventTime && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 tabular-nums">
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>{act.eventTime}</span>
+                          </span>
+                        </>
+                      )}
                     </div>
                     <span className="inline-flex items-center gap-1 text-xs text-slate-500 tabular-nums">
                       <Users className="w-3.5 h-3.5" />
@@ -321,8 +465,8 @@ export const ActivitiesPage: React.FC<CommunityPagesProps> = ({
                       {act.galleryUrls.slice(0, 4).map((url, idx) => (
                         <div
                           key={idx}
-                          onClick={() => setSelectedActivity(act)}
-                          className="aspect-[16/10] bg-slate-100 rounded-lg overflow-hidden cursor-pointer relative"
+                          onClick={() => openActivityLightbox(act, idx)}
+                          className="aspect-[16/10] bg-slate-100 rounded-lg overflow-hidden cursor-zoom-in relative"
                         >
                           <ImageWithFallback
                             src={url}
@@ -340,16 +484,24 @@ export const ActivitiesPage: React.FC<CommunityPagesProps> = ({
                   )}
 
                   <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
-                    <span className="inline-flex items-center gap-1.5">
-                      <MapPin className="w-4 h-4 text-slate-400" />
-                      <span>{act.location || 'จังหวัดสมุทรปราการ'}</span>
-                    </span>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="inline-flex items-center gap-1.5">
+                        <MapPin className="w-4 h-4 text-slate-400" />
+                        <span>{act.location || 'จังหวัดสมุทรปราการ'}</span>
+                      </span>
+                      {(act.videoUrls?.length || 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 text-[#0B1F3A] font-medium">
+                          <Video className="w-3.5 h-3.5" />
+                          <span>{act.videoUrls?.length} วิดีโอ</span>
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={() => setSelectedActivity(act)}
                       className="px-4 py-2 bg-[#0B1F3A] hover:bg-[#122D52] text-white font-semibold rounded-lg transition-colors cursor-pointer"
                     >
-                      ดูรายละเอียดและรูปภาพทั้งหมด
+                      ดูรายละเอียดและสื่อทั้งหมด
                     </button>
                   </div>
                 </div>
@@ -365,53 +517,68 @@ export const ActivitiesPage: React.FC<CommunityPagesProps> = ({
                 onClick={() => setSelectedActivity(act)}
                 className="bg-white border border-slate-200 rounded-xl overflow-hidden hover:shadow-md transition-all cursor-pointer flex flex-col"
               >
-                <div className="aspect-[4/3] bg-slate-100 overflow-hidden">
+                <div className="aspect-[4/3] bg-slate-100 overflow-hidden relative">
                   <ImageWithFallback
                     src={act.galleryUrls[0]}
                     alt={act.title}
                     className="w-full h-full object-cover"
                   />
+                  {(act.videoUrls?.length || 0) > 0 && (
+                    <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950/80 text-white text-xs font-medium">
+                      <Video className="w-3.5 h-3.5" />
+                      <span>{act.videoUrls?.length} วิดีโอ</span>
+                    </span>
+                  )}
                 </div>
                 <div className="p-5 flex-1 flex flex-col justify-between space-y-3">
                   <div className="space-y-1.5">
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                       <span>{act.category}</span>
                       <span aria-hidden="true">·</span>
                       <span className="tabular-nums">{formatThaiDate(act.eventDate)}</span>
+                      {act.eventTime && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">{act.eventTime}</span>
+                        </>
+                      )}
                     </div>
                     <h3 className="text-base font-bold text-[#0B1F3A] line-clamp-2">{act.title}</h3>
                     <p className="text-sm text-slate-600 line-clamp-2">{act.description}</p>
                   </div>
                   <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                    <span>{act.location}</span>
-                    <span className="font-semibold text-[#C81E1E]">ดูรายละเอียด</span>
+                    <span className="truncate">{act.location}</span>
+                    <span className="font-semibold text-[#C81E1E] shrink-0">ดูรายละเอียด</span>
                   </div>
                 </div>
               </article>
             ))}
           </div>
         ) : (
-          /* Gallery Mode */
+          /* Gallery Mode with Direct Lightbox */
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-            {filtered.flatMap((act) =>
-              act.galleryUrls.map((url, idx) => (
-                <button
-                  key={`${act.id}-${idx}`}
-                  type="button"
-                  onClick={() => setSelectedActivity(act)}
-                  className="group relative aspect-square rounded-xl overflow-hidden bg-slate-200 border border-slate-200 cursor-pointer text-left"
-                >
-                  <ImageWithFallback
-                    src={url}
-                    alt={act.title}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                  <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 via-black/40 to-transparent text-white">
-                    <p className="text-xs font-semibold line-clamp-2">{act.title}</p>
-                  </div>
-                </button>
-              ))
-            )}
+            {galleryItems.map((entry, idx) => (
+              <button
+                key={`${entry.act.id}-${idx}`}
+                type="button"
+                onClick={() =>
+                  setLightboxState({
+                    items: galleryItems.map((g) => g.lightbox),
+                    index: idx,
+                  })
+                }
+                className="group relative aspect-square rounded-xl overflow-hidden bg-slate-200 border border-slate-200 cursor-zoom-in text-left"
+              >
+                <ImageWithFallback
+                  src={entry.url}
+                  alt={entry.act.title}
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                />
+                <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 via-black/40 to-transparent text-white">
+                  <p className="text-xs font-semibold line-clamp-2">{entry.act.title}</p>
+                </div>
+              </button>
+            ))}
           </div>
         )}
       </section>
@@ -420,7 +587,7 @@ export const ActivitiesPage: React.FC<CommunityPagesProps> = ({
         open={Boolean(selectedActivity)}
         onClose={() => setSelectedActivity(null)}
         title={selectedActivity?.title || 'รายละเอียดกิจกรรม'}
-        maxWidthClass="max-w-3xl"
+        maxWidthClass="max-w-4xl"
       >
         {selectedActivity && (
           <div className="space-y-5">
@@ -428,26 +595,52 @@ export const ActivitiesPage: React.FC<CommunityPagesProps> = ({
               <span className="font-semibold text-[#C81E1E]">{selectedActivity.category}</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">{formatThaiDate(selectedActivity.eventDate)}</span>
+              {selectedActivity.eventTime && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 tabular-nums">
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>{selectedActivity.eventTime}</span>
+                  </span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span>{selectedActivity.location}</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">ผู้เข้าร่วม {selectedActivity.participantCount} คน</span>
             </div>
+
             <p className="text-base text-slate-800 leading-relaxed whitespace-pre-line">
               {selectedActivity.description}
             </p>
+
             {selectedActivity.galleryUrls.length > 0 && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {selectedActivity.galleryUrls.map((url, idx) => (
-                  <ImageWithFallback
-                    key={idx}
-                    src={url}
-                    alt={`${selectedActivity.title} ${idx + 1}`}
-                    className="w-full aspect-[4/3] object-cover rounded-lg border border-slate-200"
-                  />
-                ))}
+              <MediaSlider
+                images={selectedActivity.galleryUrls}
+                title={selectedActivity.title}
+                onOpenLightbox={(idx) => openActivityLightbox(selectedActivity, idx)}
+              />
+            )}
+
+            {(selectedActivity.videoUrls?.length || 0) > 0 && (
+              <div className="space-y-3 pt-2">
+                <h4 className="text-sm font-bold text-[#0B1F3A] flex items-center gap-1.5">
+                  <Video className="w-4 h-4 text-[#C81E1E]" />
+                  <span>วิดีโอกิจกรรม ({selectedActivity.videoUrls?.length})</span>
+                </h4>
+                <div className="space-y-4">
+                  {selectedActivity.videoUrls?.map((vUrl, idx) => (
+                    <UniversalVideoPlayer
+                      key={`${vUrl}-${idx}`}
+                      url={vUrl}
+                      posterUrl={selectedActivity.galleryUrls[0]}
+                      title={`${selectedActivity.title} - วิดีโอ ${idx + 1}`}
+                    />
+                  ))}
+                </div>
               </div>
             )}
+
             {selectedActivity.mapUrl && isSafeUrl(selectedActivity.mapUrl) && (
               <div className="pt-3 border-t border-slate-200">
                 <a
@@ -465,6 +658,13 @@ export const ActivitiesPage: React.FC<CommunityPagesProps> = ({
           </div>
         )}
       </Modal>
+
+      <LightboxGallery
+        items={lightboxState?.items || []}
+        initialIndex={lightboxState?.index ?? 0}
+        open={Boolean(lightboxState)}
+        onClose={() => setLightboxState(null)}
+      />
     </div>
   );
 };
@@ -778,110 +978,285 @@ export const GalleryPage: React.FC<CommunityPagesProps> = ({
   isAdminAuthenticated,
   onOpenAdminSection,
 }) => {
+  const [viewMode, setViewMode] = useState<'albums' | 'photos'>('albums');
+  const [selectedAlbumId, setSelectedAlbumId] = useState<string | null>(null);
   const [catFilter, setCatFilter] = useState<string>('ALL');
-  const [selectedPhoto, setSelectedPhoto] = useState<GalleryItem | null>(null);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
-  const filtered =
-    catFilter === 'ALL'
+  const albumMap = useMemo(() => {
+    const map = new Map<string, PhotoAlbum>();
+    for (const a of state.photoAlbums) map.set(a.id, a);
+    return map;
+  }, [state.photoAlbums]);
+
+  const activeAlbum = selectedAlbumId ? albumMap.get(selectedAlbumId) || null : null;
+
+  const filteredAlbums = useMemo(() => {
+    return catFilter === 'ALL'
+      ? state.photoAlbums
+      : state.photoAlbums.filter((a) => a.category === catFilter);
+  }, [state.photoAlbums, catFilter]);
+
+  const displayedPhotos = useMemo(() => {
+    if (activeAlbum) {
+      return state.gallery.filter((g) => g.albumId === activeAlbum.id);
+    }
+    return catFilter === 'ALL'
       ? state.gallery
       : state.gallery.filter((g) => g.category === catFilter);
+  }, [state.gallery, activeAlbum, catFilter]);
+
+  const lightboxItems: LightboxItem[] = useMemo(() => {
+    return displayedPhotos.map((g) => {
+      const parentAlbum = g.albumId ? albumMap.get(g.albumId) : undefined;
+      const canDownload =
+        (g.allowDownload ?? true) && (parentAlbum ? parentAlbum.allowDownload : true);
+      return {
+        id: g.id,
+        title: g.title,
+        imageUrl: g.imageUrl,
+        thumbnailUrl: g.thumbnailUrl || g.imageUrl,
+        description: g.description || g.title,
+        category: g.category,
+        eventDate: g.eventDate || g.uploadedAt,
+        allowDownload: canDownload,
+      };
+    });
+  }, [displayedPhotos, albumMap]);
 
   return (
     <div className="w-full">
       <PageHeader
-        kicker="คลังภาพภารกิจและกิจกรรม"
-        title="คลังภาพมูลนิธิร่วมกุศลสมุทรปราการ"
-        subtitle={`ประมวลภาพการปฏิบัติงานกู้ชีพ กู้ภัย บรรเทาสาธารณภัย และกิจกรรมช่วยเหลือประชาชน (${state.gallery.length} ภาพ)`}
+        kicker="คลังภาพภารกิจและอัลบั้มกิจกรรม"
+        title="คลังภาพและอัลบั้มมูลนิธิร่วมกุศลสมุทรปราการ"
+        subtitle={`ประมวลภาพการปฏิบัติงานกู้ชีพ กู้ภัย บรรเทาสาธารณภัย (${state.photoAlbums.length} อัลบั้ม · ${state.gallery.length} ภาพ)`}
         isAdminAuthenticated={isAdminAuthenticated}
         onEditThisPage={() => onOpenAdminSection('gallery')}
       />
 
-      <section className="w-full py-10 px-4 sm:px-6 lg:px-10 xl:px-14 bg-slate-50">
-        <div className="flex flex-wrap items-center gap-2 mb-8">
-          <button
-            type="button"
-            onClick={() => setCatFilter('ALL')}
-            className={`px-4 py-2 text-sm font-medium rounded-lg cursor-pointer ${
-              catFilter === 'ALL'
-                ? 'bg-[#0B1F3A] text-white'
-                : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
-            }`}
-          >
-            ทั้งหมด ({state.gallery.length})
-          </button>
-          {GALLERY_CATS.map((cat) => {
-            const count = state.gallery.filter((g) => g.category === cat).length;
-            return (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCatFilter(cat)}
-                className={`px-4 py-2 text-sm font-medium rounded-lg cursor-pointer ${
-                  catFilter === cat
-                    ? 'bg-[#C81E1E] text-white'
-                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                {cat} ({count})
-              </button>
-            );
-          })}
-        </div>
+      <section className="w-full py-10 px-4 sm:px-6 lg:px-10 xl:px-14 bg-slate-50 space-y-8">
+        {activeAlbum ? (
+          /* Inside a Single Album */
+          <div className="space-y-6">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedAlbumId(null);
+                    setLightboxIndex(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#C81E1E] hover:underline cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>กลับไปหน้ารวมอัลบั้มทั้งหมด</span>
+                </button>
+                <h2 className="text-2xl font-bold text-[#0B1F3A]">{activeAlbum.title}</h2>
+                {activeAlbum.description && (
+                  <p className="text-sm text-slate-600 max-w-3xl">{activeAlbum.description}</p>
+                )}
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums pt-1">
+                  <span className="font-semibold text-[#C81E1E]">{activeAlbum.category}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{formatThaiDate(activeAlbum.eventDate)}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{displayedPhotos.length} ภาพ</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    {activeAlbum.allowDownload ? (
+                      <>
+                        <Download className="w-3.5 h-3.5 text-emerald-600" />
+                        <span className="text-emerald-700">อนุญาตดาวน์โหลดภาพใน Lightbox</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-3.5 h-3.5 text-slate-400" />
+                        <span>สงวนสิทธิ์ดาวน์โหลด</span>
+                      </>
+                    )}
+                  </span>
+                </div>
+              </div>
+            </div>
 
-        {filtered.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-slate-500">
-            ยังไม่มีรูปภาพในหมวดหมู่นี้
+            {displayedPhotos.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-slate-500">
+                ยังไม่มีรูปภาพในอัลบั้มนี้
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
+                {displayedPhotos.map((item, idx) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setLightboxIndex(idx)}
+                    className="group bg-white border border-slate-200 rounded-xl overflow-hidden text-left hover:shadow-md transition-all cursor-zoom-in"
+                  >
+                    <div className="aspect-[4/3] bg-slate-100 overflow-hidden">
+                      <ImageWithFallback
+                        src={item.thumbnailUrl || item.imageUrl}
+                        alt={item.title}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                    </div>
+                    <div className="p-4 space-y-1">
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        {formatThaiDate(item.eventDate || item.uploadedAt)}
+                      </p>
+                      <p className="text-sm font-semibold text-slate-900 line-clamp-2">{item.title}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
-            {filtered.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setSelectedPhoto(item)}
-                className="group bg-white border border-slate-200 rounded-xl overflow-hidden text-left hover:shadow-md transition-all cursor-pointer"
-              >
-                <div className="aspect-[4/3] bg-slate-100 overflow-hidden">
-                  <ImageWithFallback
-                    src={item.imageUrl}
-                    alt={item.title}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
+          /* Album Browser or All Photos Grid */
+          <>
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCatFilter('ALL')}
+                  className={`px-4 py-2 text-sm font-medium rounded-lg cursor-pointer ${
+                    catFilter === 'ALL'
+                      ? 'bg-[#0B1F3A] text-white'
+                      : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  ทั้งหมด
+                </button>
+                {GALLERY_CATS.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCatFilter(cat)}
+                    className={`px-4 py-2 text-sm font-medium rounded-lg cursor-pointer ${
+                      catFilter === cat
+                        ? 'bg-[#C81E1E] text-white'
+                        : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start lg:self-auto shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('albums')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md cursor-pointer ${
+                    viewMode === 'albums' ? 'bg-white text-[#0B1F3A] shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>อัลบั้มรูปภาพ ({filteredAlbums.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('photos')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md cursor-pointer ${
+                    viewMode === 'photos' ? 'bg-white text-[#0B1F3A] shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  <Images className="w-3.5 h-3.5" />
+                  <span>รูปภาพทั้งหมด ({displayedPhotos.length})</span>
+                </button>
+              </div>
+            </div>
+
+            {viewMode === 'albums' ? (
+              filteredAlbums.length === 0 ? (
+                <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-slate-500">
+                  ยังไม่มีอัลบั้มรูปภาพในหมวดหมู่นี้
                 </div>
-                <div className="p-4 space-y-1">
-                  <div className="flex items-center gap-2 text-xs text-slate-500">
-                    <span className="font-medium text-[#C81E1E]">{item.category}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">{formatThaiDate(item.uploadedAt)}</span>
-                  </div>
-                  <p className="text-sm font-semibold text-slate-900 line-clamp-2">{item.title}</p>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {filteredAlbums.map((alb) => {
+                    const albumPhotos = state.gallery.filter((g) => g.albumId === alb.id);
+                    const coverSrc =
+                      alb.coverImageUrl || albumPhotos[0]?.thumbnailUrl || albumPhotos[0]?.imageUrl || '';
+                    return (
+                      <button
+                        key={alb.id}
+                        type="button"
+                        onClick={() => setSelectedAlbumId(alb.id)}
+                        className="group bg-white border border-slate-200 rounded-xl overflow-hidden text-left hover:shadow-md transition-all cursor-pointer flex flex-col"
+                      >
+                        <div className="relative aspect-[16/10] bg-slate-100 overflow-hidden">
+                          <ImageWithFallback
+                            src={coverSrc}
+                            alt={alb.title}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                          <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 via-black/35 to-transparent flex items-center justify-between text-white text-xs">
+                            <span className="font-semibold tabular-nums">{albumPhotos.length} ภาพ</span>
+                            <span>เปิดดูอัลบั้ม →</span>
+                          </div>
+                        </div>
+                        <div className="p-5 flex-1 flex flex-col justify-between space-y-2">
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-2 text-xs text-slate-500">
+                              <span className="font-semibold text-[#C81E1E]">{alb.category}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="tabular-nums">{formatThaiDate(alb.eventDate)}</span>
+                            </div>
+                            <h3 className="text-lg font-bold text-[#0B1F3A] group-hover:text-[#C81E1E] transition-colors line-clamp-2">
+                              {alb.title}
+                            </h3>
+                            {alb.description && (
+                              <p className="text-sm text-slate-600 line-clamp-2">{alb.description}</p>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
-              </button>
-            ))}
-          </div>
+              )
+            ) : displayedPhotos.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-slate-500">
+                ยังไม่มีรูปภาพในหมวดหมู่นี้
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
+                {displayedPhotos.map((item, idx) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setLightboxIndex(idx)}
+                    className="group bg-white border border-slate-200 rounded-xl overflow-hidden text-left hover:shadow-md transition-all cursor-zoom-in"
+                  >
+                    <div className="aspect-[4/3] bg-slate-100 overflow-hidden">
+                      <ImageWithFallback
+                        src={item.thumbnailUrl || item.imageUrl}
+                        alt={item.title}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                    </div>
+                    <div className="p-4 space-y-1">
+                      <div className="flex items-center gap-2 text-xs text-slate-500">
+                        <span className="font-medium text-[#C81E1E]">{item.category}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{formatThaiDate(item.eventDate || item.uploadedAt)}</span>
+                      </div>
+                      <p className="text-sm font-semibold text-slate-900 line-clamp-2">{item.title}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
         )}
       </section>
 
-      <Modal
-        open={Boolean(selectedPhoto)}
-        onClose={() => setSelectedPhoto(null)}
-        title={selectedPhoto?.category || 'ภาพกิจกรรม'}
-        maxWidthClass="max-w-4xl"
-      >
-        {selectedPhoto && (
-          <div className="space-y-4">
-            <ImageWithFallback
-              src={selectedPhoto.imageUrl}
-              alt={selectedPhoto.title}
-              className="w-full max-h-[70vh] object-contain rounded-lg bg-slate-950"
-            />
-            <p className="text-base font-semibold text-slate-900">{selectedPhoto.title}</p>
-            <p className="text-xs text-slate-500 tabular-nums">
-              หมวดหมู่: {selectedPhoto.category} · วันที่ {formatThaiDate(selectedPhoto.uploadedAt)}
-            </p>
-          </div>
-        )}
-      </Modal>
+      <LightboxGallery
+        items={lightboxItems}
+        initialIndex={lightboxIndex ?? 0}
+        open={lightboxIndex !== null}
+        onClose={() => setLightboxIndex(null)}
+      />
     </div>
   );
 };

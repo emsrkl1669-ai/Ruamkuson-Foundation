@@ -26,12 +26,23 @@ import type {
   SiteSettings,
 } from '../types';
 import {
-  apiRequest,
   uploadAdminFile,
   formatCurrency,
   exportStaffToExcelCsv,
   POSITION_PRESETS,
+  extractErrorMessage,
 } from '../lib/api';
+import {
+  type ActiveAdminContext,
+  saveMonthlyStatsTx,
+  saveSiteSettingsTx,
+  upsertExecutiveTx,
+  deleteExecutiveTx,
+  upsertStaffTx,
+  deleteStaffTx,
+  upsertRescueTx,
+  deleteRescueTx,
+} from '../lib/firestoreService';
 import { ImageWithFallback, Modal } from './SharedUI';
 
 /* =========================================================
@@ -39,17 +50,23 @@ import { ImageWithFallback, Modal } from './SharedUI';
  * ========================================================= */
 export const AdminDashboardView: React.FC<{
   state: AdminAppState;
+  actor: ActiveAdminContext;
   onRefresh: () => Promise<void>;
   onNavigateSection: (s: any) => void;
-}> = ({ state, onRefresh, onNavigateSection }) => {
+}> = ({ state, actor, onRefresh, onNavigateSection }) => {
   const [stats, setStats] = useState<MonthlyStat[]>(state.monthlyStats);
   const [saving, setSaving] = useState(false);
+  const [autoSaveEnabled, setAutoSaveEnabled] = useState(true);
+  const [isDirty, setIsDirty] = useState(false);
+  const editRevRef = React.useRef(0);
   const [savedMsg, setSavedMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
 
   useEffect(() => {
-    setStats(state.monthlyStats);
-  }, [state.monthlyStats]);
+    if (!isDirty) {
+      setStats(state.monthlyStats);
+    }
+  }, [state.monthlyStats, isDirty]);
 
   const totalVerifiedDonations = state.donations
     .filter((d) => d.status === 'verified')
@@ -66,28 +83,49 @@ export const AdminDashboardView: React.FC<{
     value: string
   ) => {
     const num = Math.max(0, Number(value) || 0);
+    editRevRef.current += 1;
+    setIsDirty(true);
     setStats((prev) =>
       prev.map((row, i) => (i === idx ? { ...row, [field]: num } : row))
     );
   };
 
+  const persistStats = React.useCallback(
+    async (isAutoSave: boolean, currentStats: MonthlyStat[]) => {
+      const rev = editRevRef.current;
+      setSaving(true);
+      setErrMsg('');
+      try {
+        await saveMonthlyStatsTx(actor, currentStats, isAutoSave);
+        if (editRevRef.current === rev) {
+          setIsDirty(false);
+        }
+        await onRefresh();
+        setSavedMsg(
+          isAutoSave
+            ? `บันทึกอัตโนมัติแล้ว (${new Date().toLocaleTimeString('th-TH')})`
+            : 'บันทึกสถิติรายเดือนเรียบร้อยแล้ว (ซิงค์ทุกเครื่องทันที)'
+        );
+      } catch (err) {
+        setErrMsg(extractErrorMessage(err));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [actor, onRefresh]
+  );
+
+  useEffect(() => {
+    if (!isDirty || !autoSaveEnabled) return;
+    const timer = setTimeout(() => {
+      void persistStats(true, stats);
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [stats, isDirty, autoSaveEnabled, persistStats]);
+
   const handleSaveStats = async () => {
-    setSaving(true);
     setSavedMsg('');
-    setErrMsg('');
-    try {
-      await apiRequest('/api/admin/monthly-stats', {
-        method: 'PUT',
-        body: JSON.stringify({ monthlyStats: stats }),
-      });
-      await onRefresh();
-      setSavedMsg('บันทึกสถิติรายเดือนเรียบร้อยแล้ว (ซิงค์ทุกเครื่องทันที)');
-      setTimeout(() => setSavedMsg(''), 3000);
-    } catch (err) {
-      setErrMsg((err as Error).message);
-    } finally {
-      setSaving(false);
-    }
+    await persistStats(false, stats);
   };
 
   return (
@@ -143,7 +181,15 @@ export const AdminDashboardView: React.FC<{
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoSaveEnabled}
+                onChange={(e) => setAutoSaveEnabled(e.target.checked)}
+              />
+              <span>Auto Save</span>
+            </label>
             {errMsg && <span className="text-xs font-semibold text-red-700">{errMsg}</span>}
             {savedMsg && <span className="text-xs font-semibold text-emerald-700">{savedMsg}</span>}
             <button
@@ -255,16 +301,28 @@ export const AdminDashboardView: React.FC<{
  * ========================================================= */
 export const AdminSettingsView: React.FC<{
   state: AdminAppState;
+  actor: ActiveAdminContext;
   onRefresh: () => Promise<void>;
-}> = ({ state, onRefresh }) => {
-  const [form, setForm] = useState<SiteSettings>(state.settings);
+}> = ({ state, actor, onRefresh }) => {
+  const [form, setFormRaw] = useState<SiteSettings>(state.settings);
   const [saving, setSaving] = useState(false);
+  const [autoSaveEnabled, setAutoSaveEnabled] = useState(true);
+  const [isDirty, setIsDirty] = useState(false);
+  const editRevRef = React.useRef(0);
   const [msg, setMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
 
+  const setForm = (updater: React.SetStateAction<SiteSettings>) => {
+    editRevRef.current += 1;
+    setIsDirty(true);
+    setFormRaw(updater);
+  };
+
   useEffect(() => {
-    setForm(state.settings);
-  }, [state.settings]);
+    if (!isDirty) {
+      setFormRaw(state.settings);
+    }
+  }, [state.settings, isDirty]);
 
   const handleImageUpload = async (
     field: 'logoUrl' | 'heroBannerUrl' | 'aboutImageUrl' | 'qrEdonationUrl' | 'qrPromptpayUrl',
@@ -277,29 +335,49 @@ export const AdminSettingsView: React.FC<{
       const res = await uploadAdminFile(file);
       setForm((prev) => ({ ...prev, [field]: res.url }));
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     } finally {
       e.target.value = '';
     }
   };
 
+  const persistSettings = React.useCallback(
+    async (isAutoSave: boolean, payload: SiteSettings) => {
+      const rev = editRevRef.current;
+      setSaving(true);
+      setErrMsg('');
+      try {
+        await saveSiteSettingsTx(actor, payload, isAutoSave);
+        if (editRevRef.current === rev) {
+          setIsDirty(false);
+        }
+        await onRefresh();
+        setMsg(
+          isAutoSave
+            ? `บันทึกอัตโนมัติลงฐานข้อมูลกลางแล้ว (${new Date().toLocaleTimeString('th-TH')})`
+            : 'บันทึกการตั้งค่าเว็บไซต์และข้อมูลองค์กรเรียบร้อยแล้ว'
+        );
+      } catch (err) {
+        setErrMsg(extractErrorMessage(err));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [actor, onRefresh]
+  );
+
+  useEffect(() => {
+    if (!isDirty || !autoSaveEnabled) return;
+    const timer = setTimeout(() => {
+      void persistSettings(true, form);
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [form, isDirty, autoSaveEnabled, persistSettings]);
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
     setMsg('');
-    setErrMsg('');
-    try {
-      await apiRequest('/api/admin/settings', {
-        method: 'PUT',
-        body: JSON.stringify(form),
-      });
-      await onRefresh();
-      setMsg('บันทึกการตั้งค่าเว็บไซต์และข้อมูลองค์กรเรียบร้อยแล้ว');
-    } catch (err) {
-      setErrMsg((err as Error).message);
-    } finally {
-      setSaving(false);
-    }
+    await persistSettings(false, form);
   };
 
   return (
@@ -308,17 +386,27 @@ export const AdminSettingsView: React.FC<{
         <div>
           <h2 className="text-lg font-bold text-[#0B1F3A]">ตั้งค่าเว็บไซต์และข้อมูลองค์กร</h2>
           <p className="text-xs text-slate-500">
-            แก้ไขชื่อมูลนิธิ โลโก้ แบนเนอร์ หน้าเกี่ยวกับมูลนิธิ ข้อมูลติดต่อ แผนที่ เป้าหมายและบัญชี/QR รับบริจาค
+            แก้ไขชื่อมูลนิธิ โลโก้ แบนเนอร์ หน้าเกี่ยวกับมูลนิธิ ข้อมูลติดต่อ แผนที่ เป้าหมายและบัญชี/QR รับบริจาค (รองรับ Auto Save)
           </p>
         </div>
-        <button
-          type="submit"
-          disabled={saving}
-          className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#C81E1E] hover:bg-[#9B1C1C] text-white text-sm font-semibold rounded-lg cursor-pointer"
-        >
-          <Save className="w-4 h-4" />
-          <span>{saving ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่าทั้งหมด'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoSaveEnabled}
+              onChange={(e) => setAutoSaveEnabled(e.target.checked)}
+            />
+            <span>Auto Save {isDirty && autoSaveEnabled ? '(กำลังรอเขียน...)' : ''}</span>
+          </label>
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#C81E1E] hover:bg-[#9B1C1C] disabled:opacity-50 text-white text-sm font-semibold rounded-lg cursor-pointer"
+          >
+            <Save className="w-4 h-4" />
+            <span>{saving ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่าทั้งหมด'}</span>
+          </button>
+        </div>
       </div>
 
       {errMsg && (
@@ -728,8 +816,9 @@ const EXEC_TIER_OPTIONS: { value: ExecutiveTier; label: string }[] = [
 
 export const AdminExecutivesView: React.FC<{
   state: AdminAppState;
+  actor: ActiveAdminContext;
   onRefresh: () => Promise<void>;
-}> = ({ state, onRefresh }) => {
+}> = ({ state, actor, onRefresh }) => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Executive | null>(null);
   const [saving, setSaving] = useState(false);
@@ -780,33 +869,23 @@ export const AdminExecutivesView: React.FC<{
     setSaving(true);
     setErrMsg('');
     try {
-      if (editing) {
-        await apiRequest(`/api/admin/executives/${editing.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(form),
-        });
-      } else {
-        await apiRequest('/api/admin/executives', {
-          method: 'POST',
-          body: JSON.stringify(form),
-        });
-      }
+      await upsertExecutiveTx(actor, form, editing?.id);
       setModalOpen(false);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async (ex: Executive) => {
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/executives/${id}`, { method: 'DELETE' });
+      await deleteExecutiveTx(actor, ex.id, ex.name);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     }
   };
 
@@ -879,7 +958,7 @@ export const AdminExecutivesView: React.FC<{
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDelete(ex.id)}
+                        onClick={() => handleDelete(ex)}
                         className="p-1.5 text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
                         title="ลบ"
                       >
@@ -1045,8 +1124,9 @@ const STAFF_DEPTS: StaffDepartment[] = [
 
 export const AdminStaffView: React.FC<{
   state: AdminAppState;
+  actor: ActiveAdminContext;
   onRefresh: () => Promise<void>;
-}> = ({ state, onRefresh }) => {
+}> = ({ state, actor, onRefresh }) => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<StaffMember | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1103,33 +1183,23 @@ export const AdminStaffView: React.FC<{
     setSaving(true);
     setErrMsg('');
     try {
-      if (editing) {
-        await apiRequest(`/api/admin/staff/${editing.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(form),
-        });
-      } else {
-        await apiRequest('/api/admin/staff', {
-          method: 'POST',
-          body: JSON.stringify(form),
-        });
-      }
+      await upsertStaffTx(actor, form, editing?.id);
       setModalOpen(false);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async (s: StaffMember) => {
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/staff/${id}`, { method: 'DELETE' });
+      await deleteStaffTx(actor, s.id, s.name);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     }
   };
 
@@ -1211,7 +1281,7 @@ export const AdminStaffView: React.FC<{
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDelete(s.id)}
+                        onClick={() => handleDelete(s)}
                         className="p-1.5 text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -1404,8 +1474,9 @@ const UNITS: RescueUnitCode[] = [
 
 export const AdminRescueView: React.FC<{
   state: AdminAppState;
+  actor: ActiveAdminContext;
   onRefresh: () => Promise<void>;
-}> = ({ state, onRefresh }) => {
+}> = ({ state, actor, onRefresh }) => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<RescuePersonnel | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1468,33 +1539,23 @@ export const AdminRescueView: React.FC<{
     setSaving(true);
     setErrMsg('');
     try {
-      if (editing) {
-        await apiRequest(`/api/admin/rescue/${editing.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(form),
-        });
-      } else {
-        await apiRequest('/api/admin/rescue', {
-          method: 'POST',
-          body: JSON.stringify(form),
-        });
-      }
+      await upsertRescueTx(actor, form, editing?.id);
       setModalOpen(false);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async (r: RescuePersonnel) => {
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/rescue/${id}`, { method: 'DELETE' });
+      await deleteRescueTx(actor, r.id, r.name);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     }
   };
 
@@ -1564,7 +1625,7 @@ export const AdminRescueView: React.FC<{
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDelete(r.id)}
+                        onClick={() => handleDelete(r)}
                         className="p-1.5 text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />

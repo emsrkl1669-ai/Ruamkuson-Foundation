@@ -48,7 +48,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   const isOrgActive = ['about', 'executives', 'org-chart', 'staff', 'rescue'].includes(activePage);
-  const isCommunityActive = ['news', 'activities', 'annual-events', 'gallery'].includes(activePage);
+  const isCommunityActive = ['news', 'activities', 'annual-events', 'gallery', 'videos'].includes(activePage);
 
   return (
     <header
@@ -208,6 +208,15 @@ export const Navbar: React.FC<NavbarProps> = ({
                 >
                   คลังภาพมูลนิธิ
                 </button>
+                <button
+                  type="button"
+                  onClick={() => handleGo('videos')}
+                  className={`w-full text-left px-4 py-2.5 text-sm hover:bg-slate-50 cursor-pointer ${
+                    activePage === 'videos' ? 'text-[#C81E1E] font-semibold bg-slate-50' : 'text-slate-700'
+                  }`}
+                >
+                  คลังวิดีโอภารกิจ
+                </button>
               </div>
             )}
           </div>
@@ -302,8 +311,9 @@ export const Navbar: React.FC<NavbarProps> = ({
               ['annual-events', '9. งานประจำปี'],
               ['donations', '10. รับบริจาคออนไลน์'],
               ['gallery', '11. คลังภาพมูลนิธิ'],
-              ['volunteer', '12. สมัครอาสาสมัคร'],
-              ['contact', '13. ติดต่อประสานงาน / แจ้งเหตุฉุกเฉิน'],
+              ['videos', '12. คลังวิดีโอภารกิจ'],
+              ['volunteer', '13. สมัครอาสาสมัคร'],
+              ['contact', '14. ติดต่อประสานงาน / แจ้งเหตุฉุกเฉิน'],
             ] as [PublicPageId, string][]
           ).map(([id, label]) => (
             <button

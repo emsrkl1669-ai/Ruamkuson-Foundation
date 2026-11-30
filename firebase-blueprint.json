@@ -1,0 +1,489 @@
+{
+  "entities": {
+    "SiteSettings": {
+      "title": "SiteSettings",
+      "description": "Global configuration, branding, contact info, map coordinates, donation goals, bank account, and QR codes for the foundation.",
+      "type": "object",
+      "properties": {
+        "foundationName": { "type": "string", "maxLength": 200 },
+        "foundationSubtitle": { "type": "string", "maxLength": 300 },
+        "logoUrl": { "type": "string", "maxLength": 1000 },
+        "heroBannerUrl": { "type": "string", "maxLength": 1000 },
+        "heroTitle": { "type": "string", "maxLength": 200 },
+        "heroSubtitle": { "type": "string", "maxLength": 600 },
+        "heroCtaPrimary": { "type": "string", "maxLength": 100 },
+        "emergencyPhone": { "type": "string", "maxLength": 50 },
+        "emergencyPhoneSecondary": { "type": "string", "maxLength": 50 },
+        "linePhone": { "type": "string", "maxLength": 50 },
+        "email": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 400 },
+        "facebookUrl": { "type": "string", "maxLength": 1000 },
+        "lineUrl": { "type": "string", "maxLength": 1000 },
+        "websiteUrl": { "type": "string", "maxLength": 1000 },
+        "mapsUrl": { "type": "string", "maxLength": 1500 },
+        "mapsLat": { "type": "number" },
+        "mapsLng": { "type": "number" },
+        "aboutTitle": { "type": "string", "maxLength": 200 },
+        "aboutDescription": { "type": "string", "maxLength": 3000 },
+        "aboutMission": { "type": "string", "maxLength": 1500 },
+        "aboutVision": { "type": "string", "maxLength": 1500 },
+        "aboutImageUrl": { "type": "string", "maxLength": 1000 },
+        "donationGoal": { "type": "number" },
+        "bankName": { "type": "string", "maxLength": 120 },
+        "bankBranch": { "type": "string", "maxLength": 120 },
+        "bankAccountNumber": { "type": "string", "maxLength": 60 },
+        "bankAccountName": { "type": "string", "maxLength": 200 },
+        "qrEdonationUrl": { "type": "string", "maxLength": 1000 },
+        "qrPromptpayUrl": { "type": "string", "maxLength": 1000 },
+        "qrPromptpayRef": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["foundationName", "email", "address", "donationGoal"]
+    },
+    "SiteMetrics": {
+      "title": "SiteMetrics",
+      "description": "Public visitor counter metrics document.",
+      "type": "object",
+      "properties": {
+        "visitorCount": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["visitorCount"]
+    },
+    "Executive": {
+      "title": "Executive",
+      "description": "Board member or executive leadership record displayed on the organization chart.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 160 },
+        "roleTier": {
+          "type": "string",
+          "enum": ["president", "vice_president_1", "vice_president_2", "manager", "assistant_manager", "secretary", "treasurer", "advisor"]
+        },
+        "positionTitle": { "type": "string", "maxLength": 160 },
+        "bio": { "type": "string", "maxLength": 1500 },
+        "contact": { "type": "string", "maxLength": 160 },
+        "photoUrl": { "type": "string", "maxLength": 1000 },
+        "sortOrder": { "type": "integer" }
+      },
+      "required": ["id", "name", "roleTier", "positionTitle", "sortOrder"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Foundation staff directory member.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employeeCode": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "maxLength": 160 },
+        "position": { "type": "string", "maxLength": 160 },
+        "department": {
+          "type": "string",
+          "enum": ["ฝ่ายบริหาร", "ฝ่ายธุรการ", "ฝ่ายสื่อสารองค์กร", "ฝ่ายปฏิบัติการ", "ฝ่ายรับบริจาค", "ฝ่ายอาคารสถานที่"]
+        },
+        "phone": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 120 },
+        "photoUrl": { "type": "string", "maxLength": 1000 },
+        "systemRole": { "type": "string", "maxLength": 60 },
+        "sortOrder": { "type": "integer" }
+      },
+      "required": ["id", "employeeCode", "name", "position", "department", "sortOrder"]
+    },
+    "RescuePersonnel": {
+      "title": "RescuePersonnel",
+      "description": "EMS and rescue unit officer record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "officerCode": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "maxLength": 160 },
+        "emtLevel": { "type": "string", "maxLength": 80 },
+        "position": { "type": "string", "maxLength": 160 },
+        "unit": {
+          "type": "string",
+          "enum": ["หัวหน้าฝ่ายกู้ชีพ", "401", "402", "403", "404", "405", "400", "ศูนย์วิทยุ"]
+        },
+        "shift": { "type": "string", "maxLength": 100 },
+        "ambulanceCode": { "type": "string", "maxLength": 80 },
+        "radioCallsign": { "type": "string", "maxLength": 80 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "photoUrl": { "type": "string", "maxLength": 1000 },
+        "sortOrder": { "type": "integer" }
+      },
+      "required": ["id", "officerCode", "name", "unit", "sortOrder"]
+    },
+    "NewsItem": {
+      "title": "NewsItem",
+      "description": "Public relations news post with publication, pin, video, and approval controls.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 250 },
+        "summary": { "type": "string", "maxLength": 600 },
+        "content": { "type": "string", "maxLength": 10000 },
+        "coverImageUrl": { "type": "string", "maxLength": 1000 },
+        "galleryUrls": { "type": "array" },
+        "pdfUrl": { "type": "string", "maxLength": 1000 },
+        "videoUrl": { "type": "string", "maxLength": 1000 },
+        "videoType": { "type": "string", "enum": ["upload", "youtube", "facebook", ""] },
+        "isPinned": { "type": "boolean" },
+        "publishedAt": { "type": "string", "maxLength": 30 },
+        "isPublished": { "type": "boolean" },
+        "isApproved": { "type": "boolean" },
+        "authorName": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["id", "title", "publishedAt", "isPublished", "isApproved"]
+    },
+    "ActivityItem": {
+      "title": "ActivityItem",
+      "description": "Foundation relief and community activity record with time, photos, and videos.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 250 },
+        "description": { "type": "string", "maxLength": 5000 },
+        "category": { "type": "string", "maxLength": 120 },
+        "eventDate": { "type": "string", "maxLength": 30 },
+        "eventTime": { "type": "string", "maxLength": 40 },
+        "location": { "type": "string", "maxLength": 300 },
+        "participantCount": { "type": "integer" },
+        "mapUrl": { "type": "string", "maxLength": 1000 },
+        "galleryUrls": { "type": "array" },
+        "videoUrls": { "type": "array" }
+      },
+      "required": ["id", "title", "category", "eventDate"]
+    },
+    "AnnualEvent": {
+      "title": "AnnualEvent",
+      "description": "Annual calendar event record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 250 },
+        "description": { "type": "string", "maxLength": 3000 },
+        "eventDate": { "type": "string", "maxLength": 30 },
+        "endDate": { "type": "string", "maxLength": 30 },
+        "location": { "type": "string", "maxLength": 300 },
+        "isPinned": { "type": "boolean" },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "pdfUrl": { "type": "string", "maxLength": 1000 }
+      },
+      "required": ["id", "title", "eventDate", "isPinned"]
+    },
+    "PhotoAlbum": {
+      "title": "PhotoAlbum",
+      "description": "Foundation photo album grouping gallery photos with cover and download permission.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1500 },
+        "category": { "type": "string", "maxLength": 80 },
+        "eventDate": { "type": "string", "maxLength": 30 },
+        "coverImageUrl": { "type": "string", "maxLength": 1000 },
+        "allowDownload": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "title", "category", "eventDate", "allowDownload", "createdAt"]
+    },
+    "GalleryItem": {
+      "title": "GalleryItem",
+      "description": "Foundation photo gallery item with thumbnail, album, description, and download flag.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 80 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "thumbnailUrl": { "type": "string", "maxLength": 1000 },
+        "albumId": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 1500 },
+        "eventDate": { "type": "string", "maxLength": 30 },
+        "allowDownload": { "type": "boolean" },
+        "fileSize": { "type": "integer" },
+        "mediaFileId": { "type": "string", "maxLength": 128 },
+        "isCover": { "type": "boolean" },
+        "uploadedAt": { "type": "string", "maxLength": 30 }
+      },
+      "required": ["id", "title", "category", "imageUrl", "uploadedAt"]
+    },
+    "MediaFile": {
+      "title": "MediaFile",
+      "description": "Central media library asset for images, videos, and PDF documents.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "fileName": { "type": "string", "maxLength": 250 },
+        "mediaType": { "type": "string", "enum": ["image", "video", "document"] },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "fileSize": { "type": "integer" },
+        "url": { "type": "string", "maxLength": 1000 },
+        "thumbnailUrl": { "type": "string", "maxLength": 1000 },
+        "category": { "type": "string", "maxLength": 80 },
+        "albumId": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "eventDate": { "type": "string", "maxLength": 30 },
+        "resolution": { "type": "string", "maxLength": 60 },
+        "durationSec": { "type": "integer" },
+        "viewCount": { "type": "integer" },
+        "allowDownload": { "type": "boolean" },
+        "uploadedBy": { "type": "string", "maxLength": 160 },
+        "uploadedAt": { "type": "string", "maxLength": 40 },
+        "sourceKind": { "type": "string", "enum": ["upload", "youtube", "facebook", "external"] }
+      },
+      "required": ["id", "title", "fileName", "mediaType", "url", "category", "viewCount", "allowDownload", "uploadedAt"]
+    },
+    "MonthlyStat": {
+      "title": "MonthlyStat",
+      "description": "Monthly operational statistics for EMS, rescue, and relief.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "monthLabel": { "type": "string", "maxLength": 20 },
+        "yearBe": { "type": "integer" },
+        "emsCases": { "type": "integer" },
+        "rescueCases": { "type": "integer" },
+        "reliefCases": { "type": "integer" },
+        "sortOrder": { "type": "integer" }
+      },
+      "required": ["id", "monthLabel", "yearBe", "emsCases", "rescueCases", "reliefCases"]
+    },
+    "DonationRecord": {
+      "title": "DonationRecord",
+      "description": "Full donation record including transfer slip URL and finance review notes (Admin only).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiptNo": { "type": "string", "maxLength": 60 },
+        "donorName": { "type": "string", "maxLength": 160 },
+        "amount": { "type": "number" },
+        "purpose": { "type": "string", "maxLength": 100 },
+        "channel": { "type": "string", "maxLength": 100 },
+        "donatedAt": { "type": "string", "maxLength": 30 },
+        "slipUrl": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "verified", "rejected"] },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "receiptNo", "donorName", "amount", "purpose", "channel", "donatedAt", "status"]
+    },
+    "PublicDonationRecord": {
+      "title": "PublicDonationRecord",
+      "description": "Sanitized verified donation record for public donor table without transfer slips or private notes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiptNo": { "type": "string", "maxLength": 60 },
+        "donorName": { "type": "string", "maxLength": 160 },
+        "amount": { "type": "number" },
+        "purpose": { "type": "string", "maxLength": 100 },
+        "channel": { "type": "string", "maxLength": 100 },
+        "donatedAt": { "type": "string", "maxLength": 30 },
+        "status": { "type": "string", "enum": ["verified"] }
+      },
+      "required": ["id", "receiptNo", "donorName", "amount", "purpose", "channel", "donatedAt", "status"]
+    },
+    "VolunteerApplication": {
+      "title": "VolunteerApplication",
+      "description": "Confidential volunteer application containing applicant PII (Admin read only).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "maxLength": 160 },
+        "nationalId": { "type": "string", "maxLength": 30 },
+        "birthDate": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 500 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 120 },
+        "skills": { "type": "string", "maxLength": 500 },
+        "documentUrl": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "adminNote": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["id", "fullName", "nationalId", "address", "phone", "status", "submittedAt"]
+    },
+    "ContactMessage": {
+      "title": "ContactMessage",
+      "description": "Contact inquiry or emergency dispatch message containing reporter contact details (Admin read only).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["contact", "emergency"] },
+        "name": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 120 },
+        "subject": { "type": "string", "maxLength": 200 },
+        "details": { "type": "string", "maxLength": 2000 },
+        "location": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["new", "in_progress", "resolved"] },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "adminNote": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["id", "type", "name", "phone", "subject", "details", "status", "submittedAt"]
+    },
+    "AdminAccount": {
+      "title": "AdminAccount",
+      "description": "UID-keyed active RBAC authorization record for Firebase authenticated admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 120 },
+        "fullName": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["Super Admin", "Admin", "ประชาสัมพันธ์", "การเงิน", "หัวหน้ากู้ชีพ"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["uid", "email", "fullName", "role", "active"]
+    },
+    "AdminDirectoryEntry": {
+      "title": "AdminDirectoryEntry",
+      "description": "Email-keyed admin roster and role assignment managed by Super Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 80 },
+        "fullName": { "type": "string", "maxLength": 160 },
+        "email": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["Super Admin", "Admin", "ประชาสัมพันธ์", "การเงิน", "หัวหน้ากู้ชีพ"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "username", "fullName", "email", "role", "active", "createdAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable admin action audit trail record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actor": { "type": "string", "maxLength": 160 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "maxLength": 60 },
+        "action": { "type": "string", "maxLength": 200 },
+        "target": { "type": "string", "maxLength": 300 },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actor", "role", "action", "target", "timestamp"]
+    },
+    "BackupSnapshot": {
+      "title": "BackupSnapshot",
+      "description": "Daily automatic or manual full-database snapshot stored in Firestore for point-in-time restore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["daily_auto", "manual"] },
+        "backupDate": { "type": "string", "maxLength": 20 },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "recordCount": { "type": "integer" },
+        "payload": { "type": "object" }
+      },
+      "required": ["id", "type", "backupDate", "createdBy", "createdAt", "recordCount", "payload"]
+    },
+    "ErrorLogEntry": {
+      "title": "ErrorLogEntry",
+      "description": "Sanitized operational error log entry for diagnostics.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "source": { "type": "string", "maxLength": 60 },
+        "operation": { "type": "string", "maxLength": 80 },
+        "path": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 500 },
+        "actor": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "source", "operation", "message", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/site_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SiteSettings" },
+      "description": "Foundation configuration document (keyed as 'main')."
+    },
+    "/site_metrics/{metricId}": {
+      "schema": { "$ref": "#/entities/SiteMetrics" },
+      "description": "Public visitor count metrics document (keyed as 'visitors')."
+    },
+    "/executives/{execId}": {
+      "schema": { "$ref": "#/entities/Executive" },
+      "description": "Board members and executives."
+    },
+    "/staff_members/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Foundation staff directory."
+    },
+    "/rescue_personnel/{rescueId}": {
+      "schema": { "$ref": "#/entities/RescuePersonnel" },
+      "description": "Rescue units 401-405 and radio dispatch personnel."
+    },
+    "/news/{newsId}": {
+      "schema": { "$ref": "#/entities/NewsItem" },
+      "description": "News articles (public reads published & approved; admins manage all)."
+    },
+    "/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/ActivityItem" },
+      "description": "Foundation relief and community activities."
+    },
+    "/annual_events/{eventId}": {
+      "schema": { "$ref": "#/entities/AnnualEvent" },
+      "description": "Annual calendar events."
+    },
+    "/gallery/{galleryId}": {
+      "schema": { "$ref": "#/entities/GalleryItem" },
+      "description": "Foundation photo gallery."
+    },
+    "/photo_albums/{albumId}": {
+      "schema": { "$ref": "#/entities/PhotoAlbum" },
+      "description": "Foundation photo albums with cover images and download controls."
+    },
+    "/media_files/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaFile" },
+      "description": "Central Media Library assets (images, videos, documents)."
+    },
+    "/monthly_stats/{statId}": {
+      "schema": { "$ref": "#/entities/MonthlyStat" },
+      "description": "Monthly operational statistics."
+    },
+    "/donations/{donationId}": {
+      "schema": { "$ref": "#/entities/DonationRecord" },
+      "description": "Private full donation records including slips and notes."
+    },
+    "/public_donations/{donationId}": {
+      "schema": { "$ref": "#/entities/PublicDonationRecord" },
+      "description": "Verified donation records sanitized for public transparency display."
+    },
+    "/volunteers/{volunteerId}": {
+      "schema": { "$ref": "#/entities/VolunteerApplication" },
+      "description": "Confidential volunteer applications."
+    },
+    "/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/ContactMessage" },
+      "description": "Confidential contact and emergency dispatch reports."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminAccount" },
+      "description": "Verified Firebase UID RBAC access records."
+    },
+    "/admin_directory/{email}": {
+      "schema": { "$ref": "#/entities/AdminDirectoryEntry" },
+      "description": "Email-keyed admin roster and role assignments."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Append-only audit trail."
+    },
+    "/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/BackupSnapshot" },
+      "description": "Daily automatic and manual database backup snapshots."
+    },
+    "/error_logs/{errorId}": {
+      "schema": { "$ref": "#/entities/ErrorLogEntry" },
+      "description": "Sanitized system and Firestore error log entries."
+    }
+  }
+}

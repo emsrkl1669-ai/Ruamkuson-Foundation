@@ -4,13 +4,33 @@ import {
   Edit3,
   Trash2,
   Download,
+  Upload,
   ShieldCheck,
   Database,
   History,
   BookOpen,
+  RotateCcw,
+  CloudUpload,
+  AlertTriangle,
+  CheckCircle2,
 } from 'lucide-react';
-import type { AdminAppState, AdminRole, AdminUserPublic } from '../types';
-import { apiRequest, getAuthToken, formatThaiDate } from '../lib/api';
+import type {
+  AdminAppState,
+  AdminRole,
+  AdminUserPublic,
+  BackupPayload,
+  BackupSnapshotEntry,
+} from '../types';
+import { formatThaiDate, extractErrorMessage } from '../lib/api';
+import {
+  type ActiveAdminContext,
+  upsertAdminUserTx,
+  deleteAdminUserTx,
+  createManualCloudBackupTx,
+  restoreBackupSnapshotTx,
+  deleteBackupSnapshotTx,
+  clearErrorLogTx,
+} from '../lib/firestoreService';
 import { Modal } from './SharedUI';
 
 const ROLES: AdminRole[] = [
@@ -21,21 +41,49 @@ const ROLES: AdminRole[] = [
   'หัวหน้ากู้ชีพ',
 ];
 
+function buildExportableBackup(state: AdminAppState): BackupPayload {
+  return {
+    settings: state.settings,
+    executives: state.executives,
+    staff: state.staff,
+    rescuePersonnel: state.rescuePersonnel,
+    news: state.news,
+    activities: state.activities,
+    annualEvents: state.annualEvents,
+    donations: state.donations,
+    photoAlbums: state.photoAlbums,
+    gallery: state.gallery,
+    mediaFiles: state.mediaFiles,
+    volunteers: state.volunteers,
+    contacts: state.contacts,
+    monthlyStats: state.monthlyStats,
+    adminUsers: state.adminUsers,
+    visitorCount: state.visitorCount,
+  };
+}
+
 export const AdminUsersView: React.FC<{
   state: AdminAppState;
+  actor: ActiveAdminContext;
   onRefresh: () => Promise<void>;
-}> = ({ state, onRefresh }) => {
+}> = ({ state, actor, onRefresh }) => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<AdminUserPublic | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [pageError, setPageError] = useState('');
+  const [pageMsg, setPageMsg] = useState('');
   const [saving, setSaving] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [restoreConfirm, setRestoreConfirm] = useState<{
+    label: string;
+    payload: Partial<BackupPayload>;
+  } | null>(null);
+
   const [form, setForm] = useState({
     username: '',
     fullName: '',
     email: '',
     role: 'Admin' as AdminRole,
-    password: '',
     active: true,
   });
 
@@ -47,7 +95,6 @@ export const AdminUsersView: React.FC<{
       fullName: '',
       email: '',
       role: 'Admin',
-      password: '',
       active: true,
     });
     setModalOpen(true);
@@ -61,7 +108,6 @@ export const AdminUsersView: React.FC<{
       fullName: u.fullName,
       email: u.email,
       role: u.role,
-      password: '',
       active: u.active,
     });
     setModalOpen(true);
@@ -71,59 +117,130 @@ export const AdminUsersView: React.FC<{
     e.preventDefault();
     setErrorMsg('');
     setPageError('');
+    setPageMsg('');
     setSaving(true);
     try {
-      if (editing) {
-        await apiRequest(`/api/admin/users/${editing.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(form),
-        });
-      } else {
-        await apiRequest('/api/admin/users', {
-          method: 'POST',
-          body: JSON.stringify(form),
-        });
-      }
+      await upsertAdminUserTx(actor, form, state.adminUsers, editing);
       setModalOpen(false);
+      setPageMsg(`บันทึกสิทธิ์ผู้ดูแลระบบ (${form.email.toLowerCase()}) เรียบร้อยแล้ว`);
       await onRefresh();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setErrorMsg(extractErrorMessage(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDeleteUser = async (id: string) => {
+  const handleDeleteUser = async (u: AdminUserPublic) => {
     setPageError('');
+    setPageMsg('');
     try {
-      await apiRequest(`/api/admin/users/${id}`, { method: 'DELETE' });
+      await deleteAdminUserTx(actor, u, state.adminUsers);
+      setPageMsg(`ลบบัญชี ${u.email} เรียบร้อยแล้ว`);
       await onRefresh();
     } catch (err) {
-      setPageError((err as Error).message);
+      setPageError(extractErrorMessage(err));
     }
   };
 
-  const handleDownloadBackup = async () => {
+  const handleCreateCloudSnapshot = async () => {
+    setPageError('');
+    setPageMsg('');
+    setBackupBusy(true);
+    try {
+      const snap = await createManualCloudBackupTx(actor, state);
+      setPageMsg(`สร้างจุดสำรองข้อมูลบนคลาวด์ (${snap.id}) เรียบร้อยแล้ว`);
+      await onRefresh();
+    } catch (err) {
+      setPageError(extractErrorMessage(err));
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleDownloadBackupJson = (snapshot?: BackupSnapshotEntry) => {
     setPageError('');
     try {
-      const token = getAuthToken();
-      const res = await fetch('/api/admin/backup', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      const payload = snapshot ? snapshot.payload : buildExportableBackup(state);
+      const exportObj = {
+        version: 2,
+        exportedAt: new Date().toISOString(),
+        backupDate: snapshot?.backupDate || new Date().toISOString().slice(0, 10),
+        payload,
+      };
+      const blob = new Blob([JSON.stringify(exportObj, null, 2)], {
+        type: 'application/json;charset=utf-8',
       });
-      if (!res.ok) {
-        throw new Error('ไม่สามารถสำรองฐานข้อมูลได้');
-      }
-      const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `ruamkusol-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `ruamkusol-backup-${exportObj.backupDate}.json`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch (err) {
-      setPageError((err as Error).message);
+      setPageError(extractErrorMessage(err));
+    }
+  };
+
+  const handleUploadRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPageError('');
+    setPageMsg('');
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const payload: Partial<BackupPayload> =
+        parsed && typeof parsed === 'object' && parsed.payload ? parsed.payload : parsed;
+      if (!payload || typeof payload !== 'object' || (!payload.settings && !payload.staff)) {
+        throw new Error('รูปแบบไฟล์ Backup JSON ไม่ถูกต้อง');
+      }
+      setRestoreConfirm({
+        label: `ไฟล์: ${file.name}`,
+        payload,
+      });
+    } catch (err) {
+      setPageError(extractErrorMessage(err));
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!restoreConfirm) return;
+    setBackupBusy(true);
+    setPageError('');
+    setPageMsg('');
+    try {
+      await restoreBackupSnapshotTx(actor, restoreConfirm.payload, restoreConfirm.label);
+      setRestoreConfirm(null);
+      setPageMsg(`กู้คืนข้อมูลจาก ${restoreConfirm.label} สำเร็จ ข้อมูลทุกเครื่องซิงค์แล้ว`);
+      await onRefresh();
+    } catch (err) {
+      setPageError(extractErrorMessage(err));
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleDeleteSnapshot = async (id: string) => {
+    setPageError('');
+    try {
+      await deleteBackupSnapshotTx(actor, id);
+      await onRefresh();
+    } catch (err) {
+      setPageError(extractErrorMessage(err));
+    }
+  };
+
+  const handleClearErrorLog = async (id: string) => {
+    setPageError('');
+    try {
+      await clearErrorLogTx(actor, id);
+      await onRefresh();
+    } catch (err) {
+      setPageError(extractErrorMessage(err));
     }
   };
 
@@ -134,29 +251,55 @@ export const AdminUsersView: React.FC<{
           {pageError}
         </div>
       )}
-      {/* Header & Backup */}
+      {pageMsg && (
+        <div className="p-4 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm font-medium flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{pageMsg}</span>
+        </div>
+      )}
+
+      {/* Header & Backup Actions */}
       <div className="flex flex-wrap items-center justify-between gap-4 bg-white border border-slate-200 rounded-xl p-5">
         <div>
           <h2 className="text-lg font-bold text-[#0B1F3A]">
-            จัดการบัญชีผู้ใช้แอดมิน สิทธิ์การใช้งาน และความปลอดภัย
+            จัดการบัญชีแอดมิน (Google RBAC), Cloud Backup & Restore
           </h2>
           <p className="text-xs text-slate-500">
-            กำหนดสิทธิ์ Super Admin, Admin, ประชาสัมพันธ์, การเงิน, หัวหน้ากู้ชีพ พร้อมระบบ Audit Log และสำรองฐานข้อมูล
+            ควบคุมสิทธิ์ด้วยบัญชี Google ที่ยืนยันแล้ว พร้อมระบบ Auto Backup Daily, Restore Backup, Audit Log และ Error Logging
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleDownloadBackup}
-            className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-semibold rounded-lg cursor-pointer"
+            disabled={backupBusy}
+            onClick={handleCreateCloudSnapshot}
+            className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#0B1F3A] hover:bg-[#122D52] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold rounded-lg cursor-pointer"
           >
-            <Download className="w-4 h-4" />
-            <span>สำรองฐานข้อมูล (Backup JSON)</span>
+            <CloudUpload className="w-4 h-4" />
+            <span>{backupBusy ? 'กำลังสำรอง...' : 'สร้าง Cloud Backup ทันที'}</span>
           </button>
           <button
             type="button"
+            onClick={() => handleDownloadBackupJson()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-semibold rounded-lg cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            <span>ดาวน์โหลด JSON</span>
+          </button>
+          <label className="inline-flex items-center gap-2 px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs sm:text-sm font-semibold rounded-lg cursor-pointer">
+            <Upload className="w-4 h-4" />
+            <span>นำเข้า Restore JSON</span>
+            <input
+              type="file"
+              accept=".json,application/json"
+              onChange={handleUploadRestoreFile}
+              className="hidden"
+            />
+          </label>
+          <button
+            type="button"
             onClick={openNew}
-            className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#C81E1E] hover:bg-[#9B1C1C] text-white text-sm font-semibold rounded-lg cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 bg-[#C81E1E] hover:bg-[#9B1C1C] text-white text-xs sm:text-sm font-semibold rounded-lg cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>เพิ่มบัญชีผู้ดูแลระบบ</span>
@@ -167,7 +310,7 @@ export const AdminUsersView: React.FC<{
       {/* Role Permission Matrix */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         {[
-          ['Super Admin', 'จัดการทุกระบบและบัญชีผู้ใช้'],
+          ['Super Admin', 'จัดการทุกระบบ กู้คืนข้อมูล และบัญชีผู้ใช้'],
           ['Admin', 'ข่าว กิจกรรม บุคลากร อาสาสมัคร'],
           ['ประชาสัมพันธ์', 'ข่าวประชาสัมพันธ์ กิจกรรม คลังภาพ'],
           ['การเงิน', 'รับบริจาค สลิป ใบเสร็จ บัญชี/QR'],
@@ -185,12 +328,17 @@ export const AdminUsersView: React.FC<{
 
       {/* Users Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200">
+          <h3 className="text-sm font-bold text-[#0B1F3A]">
+            รายชื่อบัญชีผู้ดูแลระบบ (Google Account RBAC · {state.adminUsers.length} บัญชี)
+          </h3>
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
               <tr>
                 <th className="px-4 py-3">ชื่อผู้ใช้</th>
-                <th className="px-4 py-3">ชื่อ-นามสกุล</th>
+                <th className="px-4 py-3">ชื่อ-นามสกุล / Google Email</th>
                 <th className="px-4 py-3">สิทธิ์การใช้งาน</th>
                 <th className="px-4 py-3">สถานะ</th>
                 <th className="px-4 py-3 text-right">จัดการ</th>
@@ -204,7 +352,7 @@ export const AdminUsersView: React.FC<{
                   </td>
                   <td className="px-4 py-3">
                     <div className="font-semibold text-slate-900">{u.fullName}</div>
-                    <div className="text-xs text-slate-500">{u.email}</div>
+                    <div className="text-xs text-slate-500 font-mono">{u.email}</div>
                   </td>
                   <td className="px-4 py-3 font-semibold text-[#0B1F3A]">{u.role}</td>
                   <td className="px-4 py-3 text-xs font-semibold">
@@ -224,7 +372,7 @@ export const AdminUsersView: React.FC<{
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDeleteUser(u.id)}
+                        onClick={() => handleDeleteUser(u)}
                         className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -238,11 +386,107 @@ export const AdminUsersView: React.FC<{
         </div>
       </div>
 
+      {/* Cloud Backups & Auto Backup Daily */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Database className="w-4 h-4 text-[#C81E1E]" />
+            <h3 className="text-base font-bold text-[#0B1F3A]">
+              จุดสำรองข้อมูลกลางอัตโนมัติรายวัน & Restore Backup ({state.backups.length} ชุด)
+            </h3>
+          </div>
+          <span className="text-xs text-slate-500">
+            ระบบจะสำรองข้อมูลอัตโนมัติวันละ 1 ครั้ง (Auto Backup Daily) ลงฐานข้อมูลกลาง
+          </span>
+        </div>
+        <div className="max-h-80 overflow-y-auto">
+          {state.backups.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">
+              ยังไม่มีจุดสำรองข้อมูลในฐานข้อมูลกลาง คลิก &ldquo;สร้าง Cloud Backup ทันที&rdquo; เพื่อบันทึก
+            </div>
+          ) : (
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="px-4 py-2.5">วันที่ / รหัสจุดสำรอง</th>
+                  <th className="px-4 py-2.5">ประเภท</th>
+                  <th className="px-4 py-2.5">ผู้บันทึก</th>
+                  <th className="px-4 py-2.5">จำนวนรายการ</th>
+                  <th className="px-4 py-2.5 text-right">ดำเนินการ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {state.backups.map((b) => (
+                  <tr key={b.id} className="hover:bg-slate-50">
+                    <td className="px-4 py-2.5">
+                      <div className="font-semibold text-slate-900">
+                        {formatThaiDate(b.backupDate)}
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-500">{b.id}</div>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded font-semibold ${
+                          b.type === 'daily_auto'
+                            ? 'bg-emerald-50 text-emerald-800'
+                            : 'bg-blue-50 text-blue-800'
+                        }`}
+                      >
+                        {b.type === 'daily_auto' ? 'Auto Daily' : 'Manual'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5 text-slate-700">{b.createdBy}</td>
+                    <td className="px-4 py-2.5 tabular-nums font-semibold text-slate-800">
+                      {b.recordCount} รายการ
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRestoreConfirm({
+                              label: `${b.id} (${formatThaiDate(b.backupDate)})`,
+                              payload: b.payload,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded font-semibold cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Restore</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadBackupJson(b)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded font-semibold cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>JSON</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSnapshot(b.id)}
+                          className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                          title="ลบจุดสำรอง"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+
       {/* Audit Log Viewer */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center gap-2">
           <History className="w-4 h-4 text-[#0B1F3A]" />
-          <h3 className="text-base font-bold text-[#0B1F3A]">ประวัติการใช้งานระบบ (Audit Log)</h3>
+          <h3 className="text-base font-bold text-[#0B1F3A]">
+            ประวัติการใช้งานระบบ (Immutable Audit Log · {state.auditLogs.length} รายการ)
+          </h3>
         </div>
         <div className="max-h-80 overflow-y-auto">
           {state.auditLogs.length === 0 ? (
@@ -276,10 +520,65 @@ export const AdminUsersView: React.FC<{
         </div>
       </div>
 
+      {/* Error Log Viewer */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-[#C81E1E]" />
+          <h3 className="text-base font-bold text-[#0B1F3A]">
+            บันทึกข้อผิดพลาดระบบ (Error Logging · {state.errorLogs.length} รายการ)
+          </h3>
+        </div>
+        <div className="max-h-72 overflow-y-auto">
+          {state.errorLogs.length === 0 ? (
+            <div className="p-8 text-center text-sm text-emerald-700">
+              ไม่พบข้อผิดพลาดล่าสุด ระบบทำงานปกติ
+            </div>
+          ) : (
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="px-4 py-2.5">เวลา</th>
+                  <th className="px-4 py-2.5">โมดูล / การทำงาน</th>
+                  <th className="px-4 py-2.5">ผู้ใช้งาน</th>
+                  <th className="px-4 py-2.5">ข้อความข้อผิดพลาด</th>
+                  <th className="px-4 py-2.5 text-right">ล้าง</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {state.errorLogs.map((el) => (
+                  <tr key={el.id}>
+                    <td className="px-4 py-2 font-mono tabular-nums text-slate-500">
+                      {formatThaiDate(el.createdAt)} {new Date(el.createdAt).toLocaleTimeString('th-TH')}
+                    </td>
+                    <td className="px-4 py-2 font-mono text-slate-800">
+                      {el.source}.{el.operation}
+                      {el.path ? <div className="text-[10px] text-slate-400">{el.path}</div> : null}
+                    </td>
+                    <td className="px-4 py-2 text-slate-600">{el.actor || '-'}</td>
+                    <td className="px-4 py-2 text-red-700 break-all">{el.message}</td>
+                    <td className="px-4 py-2 text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleClearErrorLog(el.id)}
+                        className="p-1 text-slate-500 hover:text-red-700 cursor-pointer"
+                        title="ลบรายการ"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+
+      {/* Add / Edit Admin User Modal */}
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editing ? 'แก้ไขบัญชีผู้ดูแลระบบ' : 'เพิ่มบัญชีผู้ดูแลระบบ'}
+        title={editing ? 'แก้ไขบัญชีผู้ดูแลระบบ (Google RBAC)' : 'เพิ่มบัญชีผู้ดูแลระบบ (Google RBAC)'}
       >
         <form onSubmit={handleSave} className="space-y-4">
           {errorMsg && (
@@ -287,15 +586,21 @@ export const AdminUsersView: React.FC<{
               {errorMsg}
             </div>
           )}
+          <div className="p-3 bg-blue-50 border border-blue-200 text-blue-900 text-xs rounded-lg">
+            ระบบยืนยันตัวตนด้วยบัญชี Google (Google Sign-In) โดยตรง ไม่ต้องตั้งรหัสผ่านแยก
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">ชื่อผู้ใช้ (Username) *</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                อีเมล Google Account *
+              </label>
               <input
-                type="text"
+                type="email"
                 required
                 disabled={Boolean(editing)}
-                value={form.username}
-                onChange={(e) => setForm({ ...form, username: e.target.value })}
+                value={form.email}
+                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                placeholder="example@gmail.com"
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono disabled:bg-slate-100"
               />
             </div>
@@ -327,28 +632,15 @@ export const AdminUsersView: React.FC<{
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">อีเมล</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">ชื่อผู้ใช้ (Username)</label>
               <input
-                type="email"
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                type="text"
+                value={form.username}
+                onChange={(e) => setForm({ ...form, username: e.target.value })}
+                placeholder="ปล่อยว่างเพื่อใช้ชื่อจากอีเมล"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono"
               />
             </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              {editing ? 'รหัสผ่านใหม่ (เว้นว่างไว้หากไม่ต้องการเปลี่ยน)' : 'รหัสผ่าน (อย่างน้อย 8 ตัวอักษร) *'}
-            </label>
-            <input
-              type="password"
-              required={!editing}
-              minLength={editing ? undefined : 8}
-              value={form.password}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-            />
           </div>
 
           <div className="flex flex-wrap items-center gap-6 text-sm">
@@ -380,6 +672,42 @@ export const AdminUsersView: React.FC<{
           </div>
         </form>
       </Modal>
+
+      {/* Restore Backup Confirmation Modal */}
+      <Modal
+        open={Boolean(restoreConfirm)}
+        onClose={() => setRestoreConfirm(null)}
+        title="ยืนยันการกู้คืนฐานข้อมูล (Restore Backup)"
+      >
+        {restoreConfirm && (
+          <div className="space-y-4">
+            <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900 space-y-1">
+              <p className="font-bold">คำเตือน: การกู้คืนจะเขียนทับข้อมูลปัจจุบันด้วยจุดสำรอง</p>
+              <p className="text-xs">แหล่งกู้คืน: {restoreConfirm.label}</p>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              ระบบจะดำเนินการเขียนข้อมูลทุกคอลเลกชันด้วย Batch Transaction ที่ปลอดภัย พร้อมบันทึกประวัติไว้ใน Audit Log และซิงค์ไปยังทุกเครื่องทันที
+            </p>
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setRestoreConfirm(null)}
+                className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={handleConfirmRestore}
+                className="px-5 py-2 bg-[#C81E1E] hover:bg-[#9B1C1C] disabled:opacity-50 text-white text-sm font-semibold rounded-lg cursor-pointer"
+              >
+                {backupBusy ? 'กำลังกู้คืนข้อมูล...' : 'ยืนยันกู้คืนฐานข้อมูล'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };
@@ -393,10 +721,10 @@ export const AdminArchitectureView: React.FC = () => {
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-2">
         <div className="flex items-center gap-2 text-[#0B1F3A]">
           <BookOpen className="w-5 h-5 text-[#C81E1E]" />
-          <h2 className="text-lg font-bold">คู่มือการใช้งานระบบหลังบ้าน & โครงสร้างฐานข้อมูลกลาง</h2>
+          <h2 className="text-lg font-bold">โครงสร้างฐานข้อมูลกลางบนคลาวด์ & ระบบป้องกันข้อมูลสูญหาย</h2>
         </div>
         <p className="text-sm text-slate-600">
-          เอกสารสรุปโครงสร้างข้อมูล (Database Schema & ER Relationships), แผนผังเว็บไซต์ (Sitemap), และ REST API พร้อมระบบซิงค์เรียลไทม์ (Server-Sent Events)
+          ข้อมูลทุกประเภทถูกจัดเก็บถาวรในฐานข้อมูลกลางบนคลาวด์ (Cloud Firestore) แบบ Real-Time Multi-Device Sync ปราศจาก localStorage, sessionStorage หรือไฟล์ JSON ชั่วคราว
         </p>
       </div>
 
@@ -404,29 +732,26 @@ export const AdminArchitectureView: React.FC = () => {
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
           <div className="flex items-center gap-2 text-[#0B1F3A] font-bold">
             <Database className="w-4 h-4 text-[#C81E1E]" />
-            <h3>โครงสร้างฐานข้อมูลกลาง (Central Server Schema)</h3>
+            <h3>โครงสร้างฐานข้อมูลกลาง (Persistent Cloud Schema)</h3>
           </div>
           <ul className="text-xs sm:text-sm text-slate-700 space-y-2 leading-relaxed">
-            <li><strong>SiteSettings:</strong> ชื่อมูลนิธิ, โลโก้, แบนเนอร์, หน้าเกี่ยวกับมูลนิธิ, ข้อมูลติดต่อ, พิกัด Google Maps, เป้าหมายรับบริจาค, เลขบัญชีธนาคาร, QR e-Donation/PromptPay</li>
-            <li><strong>Executives:</strong> คณะผู้บริหารและที่ปรึกษา (ประธาน, รองประธาน 1-2, ผู้จัดการมูลนิธิร่วมกุศลสมุทรปราการ, ผู้ช่วยผู้จัดการ, เลขานุการ, เหรัญญิก, คณะที่ปรึกษา)</li>
-            <li><strong>StaffMembers:</strong> ทำเนียบพนักงานทั้งหมดแบ่งตามฝ่าย (รหัสพนักงาน, ชื่อ, ตำแหน่ง, แผนก, โทร, อีเมล)</li>
-            <li><strong>RescuePersonnel:</strong> บุคลากรกู้ชีพชุด 401–405, 400, ศูนย์วิทยุ (ระดับ EMT, เวร, รถพยาบาล, วิทยุสื่อสาร)</li>
-            <li><strong>News / Activities / AnnualEvents / Gallery:</strong> สื่อประชาสัมพันธ์ กิจกรรม ปฏิทิน และคลังภาพ</li>
-            <li><strong>Donations / Volunteers / Contacts / MonthlyStats / AdminUsers / AuditLogs:</strong> ข้อมูลปฏิบัติการและบันทึกความปลอดภัย</li>
+            <li><strong>site_settings & site_metrics:</strong> ข้อมูลองค์กร โลโก้ แบนเนอร์ แผนที่ เป้าหมายบริจาค บัญชี/QR และสถิติผู้เข้าชม</li>
+            <li><strong>executives, staff_members, rescue_personnel:</strong> คณะผู้บริหาร พนักงานทั้งหมด และชุดกู้ชีพ 401–405</li>
+            <li><strong>news, activities, annual_events, photo_albums, gallery, media_files:</strong> ข่าวสาร กิจกรรม ปฏิทิน อัลบั้มภาพ คลังภาพ วิดีโอ และคลังสื่อกลาง</li>
+            <li><strong>donations / public_donations, volunteers, contacts:</strong> ระบบบริจาค (แยกตารางสาธารณะที่ตรวจสอบแล้วเพื่อความปลอดภัย PII), อาสาสมัคร และแจ้งเหตุ</li>
+            <li><strong>admins, admin_directory, audit_logs, backups, error_logs:</strong> สิทธิ์ RBAC, ประวัติแก้ไข (Append-Only), จุดสำรองรายวัน และบันทึกข้อผิดพลาด</li>
           </ul>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
-          <h3 className="font-bold text-[#0B1F3A]">การซิงค์ข้อมูลข้ามเครื่องอัตโนมัติ (Server-Sent Events)</h3>
-          <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
-            ทุกครั้งที่มีการเพิ่ม แก้ไข หรือลบข้อมูลในระบบหลังบ้าน หรือมีการส่งฟอร์มจากหน้าเว็บสาธารณะ เซิร์ฟเวอร์จะบันทึกลงฐานข้อมูลกลางบนเซิร์ฟเวอร์ทันที และส่งสัญญาณ <code className="font-mono bg-slate-100 px-1 rounded">event: sync</code> ผ่าน <code className="font-mono bg-slate-100 px-1 rounded">GET /api/events</code> ไปยังทุกเครื่องและทุกเบราว์เซอร์ที่เปิดใช้งานอยู่ เพื่ออัปเดตหน้าจอตรงกันโดยไม่ต้องรีเฟรช
-          </p>
-          <h4 className="font-bold text-[#0B1F3A] pt-2">คู่มือการใช้งานเบื้องต้นสำหรับแอดมิน</h4>
-          <ol className="list-decimal list-inside text-xs sm:text-sm text-slate-700 space-y-1.5">
-            <li>เมื่อเข้าสู่ระบบแอดมินแล้ว สามารถคลิกปุ่ม <strong>&ldquo;แก้ไขหน้านี้&rdquo;</strong> จากหน้าเว็บสาธารณะเพื่อข้ามมาแก้ไขข้อมูลหน้านั้นได้ทันที</li>
-            <li>ใช้เมนู <strong>ตั้งค่าเว็บไซต์</strong> เพื่อเปลี่ยนโลโก้ ภาพแบนเนอร์ เป้าหมายบริจาค และ QR Code ได้ด้วยตนเอง</li>
-            <li>แนะนำให้กดปุ่ม <strong>สำรองฐานข้อมูล (Backup JSON)</strong> ในเมนูบัญชีผู้ใช้เป็นประจำ</li>
-          </ol>
+          <h3 className="font-bold text-[#0B1F3A]">ระบบเสถียรภาพและความปลอดภัยครบวงจร</h3>
+          <ul className="text-xs sm:text-sm text-slate-700 space-y-2 leading-relaxed">
+            <li><strong>Real-Time Multi-Device Sync:</strong> ใช้ Firestore <code className="font-mono bg-slate-100 px-1 rounded">onSnapshot</code> อัปเดตทุกเครื่องพร้อมกันทันทีที่แอดมินบันทึก</li>
+            <li><strong>Transaction Management:</strong> ใช้ <code className="font-mono bg-slate-100 px-1 rounded">runTransaction</code> และ <code className="font-mono bg-slate-100 px-1 rounded">writeBatch</code> บันทึกข้อมูลพร้อม Audit Log แบบ Atomic</li>
+            <li><strong>Auto Save:</strong> บันทึกการตั้งค่าเว็บไซต์และสถิติรายเดือนอัตโนมัติลงฐานข้อมูลกลางระหว่างแก้ไข</li>
+            <li><strong>Auto Backup Daily & Restore:</strong> สำรองฐานข้อมูลอัตโนมัติทุกวันและกู้คืนข้อมูลย้อนหลังได้ทันทีผ่านหน้าแอดมิน</li>
+            <li><strong>Cache Refresh & Isolated Storage:</strong> ปุ่มรีเฟรชจากเซิร์ฟเวอร์โดยตรง (Bypass Cache) และแยกโฟลเดอร์เก็บไฟล์อัปโหลดถาวร (<code className="font-mono bg-slate-100 px-1 rounded">storage_uploads/</code>) ออกจากซอร์สโค้ด 100%</li>
+          </ul>
         </div>
       </div>
     </div>

@@ -89,6 +89,16 @@ export const Footer: React.FC<FooterProps> = ({ settings, onNavigate, onOpenAdmi
                 </button>
               </li>
               <li>
+                <button type="button" onClick={() => go('gallery')} className="hover:text-white transition-colors cursor-pointer">
+                  คลังภาพมูลนิธิ
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => go('videos')} className="hover:text-white transition-colors cursor-pointer">
+                  คลังวิดีโอและสื่อมัลติมีเดีย
+                </button>
+              </li>
+              <li>
                 <button type="button" onClick={() => go('donations')} className="hover:text-white transition-colors cursor-pointer">
                   ร่วมบริจาคออนไลน์ (e-Donation)
                 </button>

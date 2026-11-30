@@ -1,0 +1,776 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global Primitive Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailDocId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && (
+          request.auth.token.email == 'emsrkl1669@gmail.com'
+          || request.auth.token.email == 'nagning@gmail.com'
+        );
+    }
+
+    function adminDocExists() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function adminDoc() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
+    }
+
+    function hasRole(allowedRoles) {
+      return isBootstrapAdmin()
+        || (
+          adminDocExists()
+          && adminDoc().active == true
+          && adminDoc().role in allowedRoles
+        );
+    }
+
+    function isAnyAdmin() {
+      return hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์', 'การเงิน', 'หัวหน้ากู้ชีพ']);
+    }
+
+    function isSuperAdmin() {
+      return hasRole(['Super Admin']);
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isStringList(val, maxItems) {
+      return val is list
+        && val.size() <= maxItems
+        && (val.size() == 0 || (val[0] is string && val[0].size() <= 1000));
+    }
+
+    // 3. Entity Validation Blueprints (No existing() or diff() inside)
+    function isValidSiteSettings(data) {
+      return data.keys().hasAll([
+          'foundationName', 'foundationSubtitle', 'logoUrl', 'heroBannerUrl',
+          'heroTitle', 'heroSubtitle', 'heroCtaPrimary', 'emergencyPhone',
+          'emergencyPhoneSecondary', 'linePhone', 'email', 'address',
+          'facebookUrl', 'lineUrl', 'websiteUrl', 'mapsUrl', 'mapsLat', 'mapsLng',
+          'aboutTitle', 'aboutDescription', 'aboutMission', 'aboutVision',
+          'aboutImageUrl', 'donationGoal', 'bankName', 'bankBranch',
+          'bankAccountNumber', 'bankAccountName', 'qrEdonationUrl',
+          'qrPromptpayUrl', 'qrPromptpayRef'
+        ])
+        && data.keys().hasOnly([
+          'foundationName', 'foundationSubtitle', 'logoUrl', 'heroBannerUrl',
+          'heroTitle', 'heroSubtitle', 'heroCtaPrimary', 'emergencyPhone',
+          'emergencyPhoneSecondary', 'linePhone', 'email', 'address',
+          'facebookUrl', 'lineUrl', 'websiteUrl', 'mapsUrl', 'mapsLat', 'mapsLng',
+          'aboutTitle', 'aboutDescription', 'aboutMission', 'aboutVision',
+          'aboutImageUrl', 'donationGoal', 'bankName', 'bankBranch',
+          'bankAccountNumber', 'bankAccountName', 'qrEdonationUrl',
+          'qrPromptpayUrl', 'qrPromptpayRef', 'updatedAt'
+        ])
+        && isBoundedString(data.foundationName, 1, 200)
+        && isBoundedString(data.foundationSubtitle, 0, 300)
+        && isBoundedString(data.logoUrl, 0, 1000)
+        && isBoundedString(data.heroBannerUrl, 0, 1000)
+        && isBoundedString(data.heroTitle, 0, 200)
+        && isBoundedString(data.heroSubtitle, 0, 600)
+        && isBoundedString(data.heroCtaPrimary, 0, 100)
+        && isBoundedString(data.emergencyPhone, 0, 50)
+        && isBoundedString(data.emergencyPhoneSecondary, 0, 50)
+        && isBoundedString(data.linePhone, 0, 50)
+        && isBoundedString(data.email, 0, 120)
+        && isBoundedString(data.address, 0, 400)
+        && isBoundedString(data.facebookUrl, 0, 1000)
+        && isBoundedString(data.lineUrl, 0, 1000)
+        && isBoundedString(data.websiteUrl, 0, 1000)
+        && isBoundedString(data.mapsUrl, 0, 1500)
+        && (data.mapsLat is int || data.mapsLat is float)
+        && (data.mapsLng is int || data.mapsLng is float)
+        && isBoundedString(data.aboutTitle, 0, 200)
+        && isBoundedString(data.aboutDescription, 0, 3000)
+        && isBoundedString(data.aboutMission, 0, 1500)
+        && isBoundedString(data.aboutVision, 0, 1500)
+        && isBoundedString(data.aboutImageUrl, 0, 1000)
+        && (data.donationGoal is int || data.donationGoal is float) && data.donationGoal > 0
+        && isBoundedString(data.bankName, 0, 120)
+        && isBoundedString(data.bankBranch, 0, 120)
+        && isBoundedString(data.bankAccountNumber, 0, 60)
+        && isBoundedString(data.bankAccountName, 0, 200)
+        && isBoundedString(data.qrEdonationUrl, 0, 1000)
+        && isBoundedString(data.qrPromptpayUrl, 0, 1000)
+        && isBoundedString(data.qrPromptpayRef, 0, 120)
+        && (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidVisitorMetric(data) {
+      return data.keys().hasAll(['visitorCount'])
+        && data.keys().hasOnly(['visitorCount', 'updatedAt'])
+        && data.visitorCount is int
+        && data.visitorCount >= 0
+        && (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidExecutive(data) {
+      return data.keys().hasAll(['id', 'name', 'roleTier', 'positionTitle', 'bio', 'contact', 'photoUrl', 'sortOrder'])
+        && data.keys().hasOnly(['id', 'name', 'roleTier', 'positionTitle', 'bio', 'contact', 'photoUrl', 'sortOrder'])
+        && isValidId(data.id)
+        && isBoundedString(data.name, 1, 160)
+        && data.roleTier in ['president', 'vice_president_1', 'vice_president_2', 'manager', 'assistant_manager', 'secretary', 'treasurer', 'advisor']
+        && isBoundedString(data.positionTitle, 1, 160)
+        && isBoundedString(data.bio, 0, 1500)
+        && isBoundedString(data.contact, 0, 160)
+        && isBoundedString(data.photoUrl, 0, 1000)
+        && data.sortOrder is int;
+    }
+
+    function isValidStaffMember(data) {
+      return data.keys().hasAll(['id', 'employeeCode', 'name', 'position', 'department', 'phone', 'email', 'photoUrl', 'systemRole', 'sortOrder'])
+        && data.keys().hasOnly(['id', 'employeeCode', 'name', 'position', 'department', 'phone', 'email', 'photoUrl', 'systemRole', 'sortOrder'])
+        && isValidId(data.id)
+        && isBoundedString(data.employeeCode, 1, 40)
+        && isBoundedString(data.name, 1, 160)
+        && isBoundedString(data.position, 1, 160)
+        && data.department in ['ฝ่ายบริหาร', 'ฝ่ายธุรการ', 'ฝ่ายสื่อสารองค์กร', 'ฝ่ายปฏิบัติการ', 'ฝ่ายรับบริจาค', 'ฝ่ายอาคารสถานที่']
+        && isBoundedString(data.phone, 0, 60)
+        && isBoundedString(data.email, 0, 120)
+        && isBoundedString(data.photoUrl, 0, 1000)
+        && isBoundedString(data.systemRole, 0, 60)
+        && data.sortOrder is int;
+    }
+
+    function isValidRescuePersonnel(data) {
+      return data.keys().hasAll(['id', 'officerCode', 'name', 'emtLevel', 'position', 'unit', 'shift', 'ambulanceCode', 'radioCallsign', 'phone', 'photoUrl', 'sortOrder'])
+        && data.keys().hasOnly(['id', 'officerCode', 'name', 'emtLevel', 'position', 'unit', 'shift', 'ambulanceCode', 'radioCallsign', 'phone', 'photoUrl', 'sortOrder'])
+        && isValidId(data.id)
+        && isBoundedString(data.officerCode, 1, 40)
+        && isBoundedString(data.name, 1, 160)
+        && isBoundedString(data.emtLevel, 0, 80)
+        && isBoundedString(data.position, 0, 160)
+        && data.unit in ['หัวหน้าฝ่ายกู้ชีพ', '401', '402', '403', '404', '405', '400', 'ศูนย์วิทยุ']
+        && isBoundedString(data.shift, 0, 100)
+        && isBoundedString(data.ambulanceCode, 0, 80)
+        && isBoundedString(data.radioCallsign, 0, 80)
+        && isBoundedString(data.phone, 0, 60)
+        && isBoundedString(data.photoUrl, 0, 1000)
+        && data.sortOrder is int;
+    }
+
+    function isValidNewsItem(data) {
+      return data.keys().hasAll(['id', 'title', 'summary', 'content', 'coverImageUrl', 'galleryUrls', 'pdfUrl', 'publishedAt', 'isPublished', 'isApproved', 'authorName'])
+        && data.keys().hasOnly(['id', 'title', 'summary', 'content', 'coverImageUrl', 'galleryUrls', 'pdfUrl', 'videoUrl', 'videoType', 'isPinned', 'publishedAt', 'isPublished', 'isApproved', 'authorName'])
+        && isValidId(data.id)
+        && isBoundedString(data.title, 1, 250)
+        && isBoundedString(data.summary, 0, 600)
+        && isBoundedString(data.content, 0, 10000)
+        && isBoundedString(data.coverImageUrl, 0, 1000)
+        && isStringList(data.galleryUrls, 30)
+        && isBoundedString(data.pdfUrl, 0, 1000)
+        && (!('videoUrl' in data) || isBoundedString(data.videoUrl, 0, 1000))
+        && (!('videoType' in data) || data.videoType in ['upload', 'youtube', 'facebook', ''])
+        && (!('isPinned' in data) || data.isPinned is bool)
+        && isBoundedString(data.publishedAt, 1, 30)
+        && data.isPublished is bool
+        && data.isApproved is bool
+        && isBoundedString(data.authorName, 0, 120);
+    }
+
+    function isValidActivityItem(data) {
+      return data.keys().hasAll(['id', 'title', 'description', 'category', 'eventDate', 'location', 'participantCount', 'mapUrl', 'galleryUrls'])
+        && data.keys().hasOnly(['id', 'title', 'description', 'category', 'eventDate', 'eventTime', 'location', 'participantCount', 'mapUrl', 'galleryUrls', 'videoUrls'])
+        && isValidId(data.id)
+        && isBoundedString(data.title, 1, 250)
+        && isBoundedString(data.description, 0, 5000)
+        && isBoundedString(data.category, 1, 120)
+        && isBoundedString(data.eventDate, 1, 30)
+        && (!('eventTime' in data) || isBoundedString(data.eventTime, 0, 40))
+        && isBoundedString(data.location, 0, 300)
+        && data.participantCount is int && data.participantCount >= 0
+        && isBoundedString(data.mapUrl, 0, 1000)
+        && isStringList(data.galleryUrls, 30)
+        && (!('videoUrls' in data) || isStringList(data.videoUrls, 10));
+    }
+
+    function isValidAnnualEvent(data) {
+      return data.keys().hasAll(['id', 'title', 'description', 'eventDate', 'endDate', 'location', 'isPinned', 'imageUrl', 'pdfUrl'])
+        && data.keys().hasOnly(['id', 'title', 'description', 'eventDate', 'endDate', 'location', 'isPinned', 'imageUrl', 'pdfUrl'])
+        && isValidId(data.id)
+        && isBoundedString(data.title, 1, 250)
+        && isBoundedString(data.description, 0, 3000)
+        && isBoundedString(data.eventDate, 1, 30)
+        && isBoundedString(data.endDate, 0, 30)
+        && isBoundedString(data.location, 0, 300)
+        && data.isPinned is bool
+        && isBoundedString(data.imageUrl, 0, 1000)
+        && isBoundedString(data.pdfUrl, 0, 1000);
+    }
+
+    function isValidPhotoAlbum(data) {
+      return data.keys().hasAll(['id', 'title', 'description', 'category', 'eventDate', 'coverImageUrl', 'allowDownload', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['id', 'title', 'description', 'category', 'eventDate', 'coverImageUrl', 'allowDownload', 'createdBy', 'createdAt'])
+        && isValidId(data.id)
+        && isBoundedString(data.title, 1, 200)
+        && isBoundedString(data.description, 0, 1500)
+        && isBoundedString(data.category, 1, 80)
+        && isBoundedString(data.eventDate, 1, 30)
+        && isBoundedString(data.coverImageUrl, 0, 1000)
+        && data.allowDownload is bool
+        && isBoundedString(data.createdBy, 0, 160)
+        && isBoundedString(data.createdAt, 1, 40);
+    }
+
+    function isValidGalleryItem(data) {
+      return data.keys().hasAll(['id', 'title', 'category', 'imageUrl', 'uploadedAt'])
+        && data.keys().hasOnly(['id', 'title', 'category', 'imageUrl', 'thumbnailUrl', 'albumId', 'description', 'eventDate', 'allowDownload', 'fileSize', 'mediaFileId', 'isCover', 'uploadedAt'])
+        && isValidId(data.id)
+        && isBoundedString(data.title, 1, 200)
+        && isBoundedString(data.category, 1, 80)
+        && isBoundedString(data.imageUrl, 1, 1000)
+        && (!('thumbnailUrl' in data) || isBoundedString(data.thumbnailUrl, 0, 1000))
+        && (!('albumId' in data) || isBoundedString(data.albumId, 0, 128))
+        && (!('description' in data) || isBoundedString(data.description, 0, 1500))
+        && (!('eventDate' in data) || isBoundedString(data.eventDate, 0, 30))
+        && (!('allowDownload' in data) || data.allowDownload is bool)
+        && (!('fileSize' in data) || (data.fileSize is int && data.fileSize >= 0))
+        && (!('mediaFileId' in data) || isBoundedString(data.mediaFileId, 0, 128))
+        && (!('isCover' in data) || data.isCover is bool)
+        && isBoundedString(data.uploadedAt, 1, 30);
+    }
+
+    function isValidMediaFile(data) {
+      return data.keys().hasAll(['id', 'title', 'fileName', 'mediaType', 'mimeType', 'fileSize', 'url', 'thumbnailUrl', 'category', 'albumId', 'description', 'eventDate', 'resolution', 'durationSec', 'viewCount', 'allowDownload', 'uploadedBy', 'uploadedAt', 'sourceKind'])
+        && data.keys().hasOnly(['id', 'title', 'fileName', 'mediaType', 'mimeType', 'fileSize', 'url', 'thumbnailUrl', 'category', 'albumId', 'description', 'eventDate', 'resolution', 'durationSec', 'viewCount', 'allowDownload', 'uploadedBy', 'uploadedAt', 'sourceKind'])
+        && isValidId(data.id)
+        && isBoundedString(data.title, 1, 200)
+        && isBoundedString(data.fileName, 1, 250)
+        && data.mediaType in ['image', 'video', 'document']
+        && isBoundedString(data.mimeType, 0, 120)
+        && data.fileSize is int && data.fileSize >= 0
+        && isBoundedString(data.url, 1, 1000)
+        && isBoundedString(data.thumbnailUrl, 0, 1000)
+        && isBoundedString(data.category, 1, 80)
+        && isBoundedString(data.albumId, 0, 128)
+        && isBoundedString(data.description, 0, 2000)
+        && isBoundedString(data.eventDate, 0, 30)
+        && isBoundedString(data.resolution, 0, 60)
+        && data.durationSec is int && data.durationSec >= 0
+        && data.viewCount is int && data.viewCount >= 0
+        && data.allowDownload is bool
+        && isBoundedString(data.uploadedBy, 0, 160)
+        && isBoundedString(data.uploadedAt, 1, 40)
+        && data.sourceKind in ['upload', 'youtube', 'facebook', 'external'];
+    }
+
+    function isValidMonthlyStat(data) {
+      return data.keys().hasAll(['id', 'monthLabel', 'yearBe', 'emsCases', 'rescueCases', 'reliefCases'])
+        && data.keys().hasOnly(['id', 'monthLabel', 'yearBe', 'emsCases', 'rescueCases', 'reliefCases', 'sortOrder'])
+        && isValidId(data.id)
+        && isBoundedString(data.monthLabel, 1, 20)
+        && data.yearBe is int
+        && data.emsCases is int && data.emsCases >= 0
+        && data.rescueCases is int && data.rescueCases >= 0
+        && data.reliefCases is int && data.reliefCases >= 0
+        && (!('sortOrder' in data) || data.sortOrder is int);
+    }
+
+    function isValidDonation(data) {
+      return data.keys().hasAll(['id', 'receiptNo', 'donorName', 'amount', 'purpose', 'channel', 'donatedAt', 'slipUrl', 'status', 'note'])
+        && data.keys().hasOnly(['id', 'receiptNo', 'donorName', 'amount', 'purpose', 'channel', 'donatedAt', 'slipUrl', 'status', 'note', 'createdAt'])
+        && isValidId(data.id)
+        && isBoundedString(data.receiptNo, 1, 60)
+        && isBoundedString(data.donorName, 1, 160)
+        && (data.amount is int || data.amount is float) && data.amount > 0
+        && isBoundedString(data.purpose, 1, 100)
+        && isBoundedString(data.channel, 1, 100)
+        && isBoundedString(data.donatedAt, 1, 30)
+        && isBoundedString(data.slipUrl, 0, 1000)
+        && data.status in ['pending', 'verified', 'rejected']
+        && isBoundedString(data.note, 0, 500)
+        && (!('createdAt' in data) || data.createdAt is timestamp);
+    }
+
+    function isValidPublicDonation(data) {
+      return data.keys().hasAll(['id', 'receiptNo', 'donorName', 'amount', 'purpose', 'channel', 'donatedAt', 'status'])
+        && data.keys().hasOnly(['id', 'receiptNo', 'donorName', 'amount', 'purpose', 'channel', 'donatedAt', 'status'])
+        && isValidId(data.id)
+        && isBoundedString(data.receiptNo, 1, 60)
+        && isBoundedString(data.donorName, 1, 160)
+        && (data.amount is int || data.amount is float) && data.amount > 0
+        && isBoundedString(data.purpose, 1, 100)
+        && isBoundedString(data.channel, 1, 100)
+        && isBoundedString(data.donatedAt, 1, 30)
+        && data.status == 'verified';
+    }
+
+    function isValidVolunteer(data) {
+      return data.keys().hasAll(['id', 'fullName', 'nationalId', 'birthDate', 'address', 'phone', 'email', 'skills', 'documentUrl', 'status', 'submittedAt', 'adminNote'])
+        && data.keys().hasOnly(['id', 'fullName', 'nationalId', 'birthDate', 'address', 'phone', 'email', 'skills', 'documentUrl', 'status', 'submittedAt', 'adminNote'])
+        && isValidId(data.id)
+        && isBoundedString(data.fullName, 1, 160)
+        && isBoundedString(data.nationalId, 1, 30)
+        && isBoundedString(data.birthDate, 0, 30)
+        && isBoundedString(data.address, 1, 500)
+        && isBoundedString(data.phone, 1, 40)
+        && isBoundedString(data.email, 0, 120)
+        && isBoundedString(data.skills, 0, 500)
+        && isBoundedString(data.documentUrl, 0, 1000)
+        && data.status in ['pending', 'approved', 'rejected']
+        && isBoundedString(data.submittedAt, 1, 40)
+        && isBoundedString(data.adminNote, 0, 500);
+    }
+
+    function isValidContact(data) {
+      return data.keys().hasAll(['id', 'type', 'name', 'phone', 'email', 'subject', 'details', 'location', 'status', 'submittedAt', 'adminNote'])
+        && data.keys().hasOnly(['id', 'type', 'name', 'phone', 'email', 'subject', 'details', 'location', 'status', 'submittedAt', 'adminNote'])
+        && isValidId(data.id)
+        && data.type in ['contact', 'emergency']
+        && isBoundedString(data.name, 1, 160)
+        && isBoundedString(data.phone, 1, 40)
+        && isBoundedString(data.email, 0, 120)
+        && isBoundedString(data.subject, 1, 200)
+        && isBoundedString(data.details, 1, 2000)
+        && isBoundedString(data.location, 0, 300)
+        && data.status in ['new', 'in_progress', 'resolved']
+        && isBoundedString(data.submittedAt, 1, 40)
+        && isBoundedString(data.adminNote, 0, 500);
+    }
+
+    function isValidAdminAccount(data) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'role', 'active', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'role', 'active', 'createdAt'])
+        && isValidId(data.uid)
+        && isBoundedString(data.email, 3, 120)
+        && isBoundedString(data.fullName, 1, 160)
+        && data.role in ['Super Admin', 'Admin', 'ประชาสัมพันธ์', 'การเงิน', 'หัวหน้ากู้ชีพ']
+        && data.active is bool
+        && isBoundedString(data.createdAt, 1, 40);
+    }
+
+    function isValidAdminDirectory(data) {
+      return data.keys().hasAll(['id', 'username', 'fullName', 'email', 'role', 'active', 'createdAt'])
+        && data.keys().hasOnly(['id', 'username', 'fullName', 'email', 'role', 'active', 'createdAt'])
+        && isBoundedString(data.id, 3, 128)
+        && isBoundedString(data.username, 1, 80)
+        && isBoundedString(data.fullName, 1, 160)
+        && isBoundedString(data.email, 3, 120)
+        && data.role in ['Super Admin', 'Admin', 'ประชาสัมพันธ์', 'การเงิน', 'หัวหน้ากู้ชีพ']
+        && data.active is bool
+        && isBoundedString(data.createdAt, 1, 40);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'actor', 'actorUid', 'role', 'action', 'target', 'timestamp'])
+        && data.keys().hasOnly(['id', 'actor', 'actorUid', 'role', 'action', 'target', 'timestamp'])
+        && isValidId(data.id)
+        && isBoundedString(data.actor, 1, 160)
+        && isBoundedString(data.actorUid, 1, 128)
+        && data.actorUid == request.auth.uid
+        && isBoundedString(data.role, 1, 60)
+        && isBoundedString(data.action, 1, 200)
+        && isBoundedString(data.target, 0, 300)
+        && isBoundedString(data.timestamp, 1, 40);
+    }
+
+    function isValidBackupSnapshot(data) {
+      return data.keys().hasAll(['id', 'type', 'backupDate', 'createdBy', 'createdAt', 'recordCount', 'payload'])
+        && data.keys().hasOnly(['id', 'type', 'backupDate', 'createdBy', 'createdAt', 'recordCount', 'payload'])
+        && isValidId(data.id)
+        && data.type in ['daily_auto', 'manual']
+        && isBoundedString(data.backupDate, 1, 20)
+        && isBoundedString(data.createdBy, 1, 160)
+        && isBoundedString(data.createdAt, 1, 40)
+        && data.recordCount is int && data.recordCount >= 0
+        && data.payload is map;
+    }
+
+    function isValidErrorLog(data) {
+      return data.keys().hasAll(['id', 'source', 'operation', 'path', 'message', 'actor', 'createdAt'])
+        && data.keys().hasOnly(['id', 'source', 'operation', 'path', 'message', 'actor', 'createdAt'])
+        && isValidId(data.id)
+        && isBoundedString(data.source, 1, 60)
+        && isBoundedString(data.operation, 1, 80)
+        && isBoundedString(data.path, 0, 200)
+        && isBoundedString(data.message, 1, 500)
+        && isBoundedString(data.actor, 0, 160)
+        && isBoundedString(data.createdAt, 1, 40);
+    }
+
+    // 4. Connection Test Document (Public boot connectivity check)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // 5. Publicly Readable Configuration & Directory Collections
+    match /site_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'main';
+      allow create: if isValidId(settingId) && settingId == 'main'
+        && hasRole(['Super Admin', 'Admin', 'การเงิน'])
+        && isValidSiteSettings(incoming());
+      allow update: if isValidId(settingId) && settingId == 'main'
+        && isValidSiteSettings(incoming())
+        && hasRole(['Super Admin', 'Admin', 'การเงิน'])
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'foundationName', 'foundationSubtitle', 'logoUrl', 'heroBannerUrl',
+          'heroTitle', 'heroSubtitle', 'heroCtaPrimary', 'emergencyPhone',
+          'emergencyPhoneSecondary', 'linePhone', 'email', 'address',
+          'facebookUrl', 'lineUrl', 'websiteUrl', 'mapsUrl', 'mapsLat', 'mapsLng',
+          'aboutTitle', 'aboutDescription', 'aboutMission', 'aboutVision',
+          'aboutImageUrl', 'donationGoal', 'bankName', 'bankBranch',
+          'bankAccountNumber', 'bankAccountName', 'qrEdonationUrl',
+          'qrPromptpayUrl', 'qrPromptpayRef', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /site_metrics/{metricId} {
+      allow get: if isValidId(metricId) && metricId == 'visitors';
+      allow create: if isValidId(metricId) && metricId == 'visitors'
+        && isValidVisitorMetric(incoming())
+        && (incoming().visitorCount <= 1 || isAnyAdmin());
+      allow update: if isValidId(metricId) && metricId == 'visitors'
+        && isValidVisitorMetric(incoming())
+        && (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['visitorCount', 'updatedAt'])
+            && incoming().visitorCount == existing().visitorCount + 1)
+          || isSuperAdmin()
+        );
+      allow delete: if false;
+    }
+
+    match /executives/{execId} {
+      allow get: if isValidId(execId);
+      allow list: if true;
+      allow create: if isValidId(execId)
+        && hasRole(['Super Admin', 'Admin'])
+        && isValidExecutive(incoming())
+        && incoming().id == execId;
+      allow update: if isValidId(execId)
+        && isValidExecutive(incoming())
+        && hasRole(['Super Admin', 'Admin'])
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'roleTier', 'positionTitle', 'bio', 'contact', 'photoUrl', 'sortOrder']);
+      allow delete: if isValidId(execId) && hasRole(['Super Admin', 'Admin']);
+    }
+
+    match /staff_members/{staffId} {
+      allow get: if isValidId(staffId);
+      allow list: if true;
+      allow create: if isValidId(staffId)
+        && hasRole(['Super Admin', 'Admin'])
+        && isValidStaffMember(incoming())
+        && incoming().id == staffId;
+      allow update: if isValidId(staffId)
+        && isValidStaffMember(incoming())
+        && hasRole(['Super Admin', 'Admin'])
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['employeeCode', 'name', 'position', 'department', 'phone', 'email', 'photoUrl', 'systemRole', 'sortOrder']);
+      allow delete: if isValidId(staffId) && hasRole(['Super Admin', 'Admin']);
+    }
+
+    match /rescue_personnel/{rescueId} {
+      allow get: if isValidId(rescueId);
+      allow list: if true;
+      allow create: if isValidId(rescueId)
+        && hasRole(['Super Admin', 'Admin', 'หัวหน้ากู้ชีพ'])
+        && isValidRescuePersonnel(incoming())
+        && incoming().id == rescueId;
+      allow update: if isValidId(rescueId)
+        && isValidRescuePersonnel(incoming())
+        && hasRole(['Super Admin', 'Admin', 'หัวหน้ากู้ชีพ'])
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['officerCode', 'name', 'emtLevel', 'position', 'unit', 'shift', 'ambulanceCode', 'radioCallsign', 'phone', 'photoUrl', 'sortOrder']);
+      allow delete: if isValidId(rescueId) && hasRole(['Super Admin', 'Admin', 'หัวหน้ากู้ชีพ']);
+    }
+
+    match /news/{newsId} {
+      allow get: if isValidId(newsId) && ((resource.data.isPublished == true && resource.data.isApproved == true) || hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์']));
+      allow list: if (resource.data.isPublished == true && resource.data.isApproved == true) || hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์']);
+      allow create: if isValidId(newsId)
+        && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์'])
+        && isValidNewsItem(incoming())
+        && incoming().id == newsId;
+      allow update: if isValidId(newsId)
+        && isValidNewsItem(incoming())
+        && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์'])
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'content', 'coverImageUrl', 'galleryUrls', 'pdfUrl', 'videoUrl', 'videoType', 'isPinned', 'publishedAt', 'isPublished', 'isApproved', 'authorName']);
+      allow delete: if isValidId(newsId) && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์']);
+    }
+
+    match /activities/{activityId} {
+      allow get: if isValidId(activityId);
+      allow list: if true;
+      allow create: if isValidId(activityId)
+        && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์'])
+        && isValidActivityItem(incoming())
+        && incoming().id == activityId;
+      allow update: if isValidId(activityId)
+        && isValidActivityItem(incoming())
+        && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์'])
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'eventDate', 'eventTime', 'location', 'participantCount', 'mapUrl', 'galleryUrls', 'videoUrls']);
+      allow delete: if isValidId(activityId) && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์']);
+    }
+
+    match /annual_events/{eventId} {
+      allow get: if isValidId(eventId);
+      allow list: if true;
+      allow create: if isValidId(eventId)
+        && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์'])
+        && isValidAnnualEvent(incoming())
+        && incoming().id == eventId;
+      allow update: if isValidId(eventId)
+        && isValidAnnualEvent(incoming())
+        && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์'])
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'eventDate', 'endDate', 'location', 'isPinned', 'imageUrl', 'pdfUrl']);
+      allow delete: if isValidId(eventId) && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์']);
+    }
+
+    match /photo_albums/{albumId} {
+      allow get: if isValidId(albumId);
+      allow list: if true;
+      allow create: if isValidId(albumId)
+        && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์'])
+        && isValidPhotoAlbum(incoming())
+        && incoming().id == albumId;
+      allow update: if isValidId(albumId)
+        && isValidPhotoAlbum(incoming())
+        && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์'])
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'eventDate', 'coverImageUrl', 'allowDownload']);
+      allow delete: if isValidId(albumId) && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์']);
+    }
+
+    match /gallery/{galleryId} {
+      allow get: if isValidId(galleryId);
+      allow list: if true;
+      allow create: if isValidId(galleryId)
+        && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์'])
+        && isValidGalleryItem(incoming())
+        && incoming().id == galleryId;
+      allow update: if isValidId(galleryId)
+        && isValidGalleryItem(incoming())
+        && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์'])
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'imageUrl', 'thumbnailUrl', 'albumId', 'description', 'eventDate', 'allowDownload', 'fileSize', 'mediaFileId', 'isCover', 'uploadedAt']);
+      allow delete: if isValidId(galleryId) && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์']);
+    }
+
+    match /media_files/{mediaId} {
+      allow get: if isValidId(mediaId);
+      allow list: if true;
+      allow create: if isValidId(mediaId)
+        && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์'])
+        && isValidMediaFile(incoming())
+        && incoming().id == mediaId;
+      allow update: if isValidId(mediaId)
+        && isValidMediaFile(incoming())
+        && incoming().id == existing().id
+        && (
+          (hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'fileName', 'mediaType', 'mimeType', 'fileSize', 'url', 'thumbnailUrl', 'category', 'albumId', 'description', 'eventDate', 'resolution', 'durationSec', 'viewCount', 'allowDownload', 'sourceKind']))
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['viewCount'])
+            && incoming().viewCount == existing().viewCount + 1)
+        );
+      allow delete: if isValidId(mediaId) && hasRole(['Super Admin', 'Admin', 'ประชาสัมพันธ์']);
+    }
+
+    match /monthly_stats/{statId} {
+      allow get: if isValidId(statId);
+      allow list: if true;
+      allow create: if isValidId(statId)
+        && hasRole(['Super Admin', 'Admin', 'หัวหน้ากู้ชีพ'])
+        && isValidMonthlyStat(incoming())
+        && incoming().id == statId;
+      allow update: if isValidId(statId)
+        && isValidMonthlyStat(incoming())
+        && hasRole(['Super Admin', 'Admin', 'หัวหน้ากู้ชีพ'])
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['monthLabel', 'yearBe', 'emsCases', 'rescueCases', 'reliefCases', 'sortOrder']);
+      allow delete: if isValidId(statId) && hasRole(['Super Admin', 'Admin', 'หัวหน้ากู้ชีพ']);
+    }
+
+    // 6. Donations (PII/Slip Isolation via Split Collection)
+    match /public_donations/{donationId} {
+      allow get: if isValidId(donationId) && resource.data.status == 'verified';
+      allow list: if resource.data.status == 'verified';
+      allow create: if isValidId(donationId)
+        && hasRole(['Super Admin', 'Admin', 'การเงิน'])
+        && isValidPublicDonation(incoming())
+        && incoming().id == donationId
+        && getAfter(/databases/$(database)/documents/donations/$(donationId)).data.status == 'verified';
+      allow update: if isValidId(donationId)
+        && isValidPublicDonation(incoming())
+        && hasRole(['Super Admin', 'Admin', 'การเงิน'])
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['receiptNo', 'donorName', 'amount', 'purpose', 'channel', 'donatedAt', 'status'])
+        && getAfter(/databases/$(database)/documents/donations/$(donationId)).data.status == 'verified';
+      allow delete: if isValidId(donationId) && hasRole(['Super Admin', 'Admin', 'การเงิน']);
+    }
+
+    match /donations/{donationId} {
+      allow get: if isValidId(donationId) && hasRole(['Super Admin', 'Admin', 'การเงิน']);
+      allow list: if hasRole(['Super Admin', 'Admin', 'การเงิน']);
+      allow create: if isValidId(donationId)
+        && isValidDonation(incoming())
+        && incoming().id == donationId
+        && (
+          (incoming().status == 'pending' && incoming().createdAt == request.time)
+          || hasRole(['Super Admin', 'Admin', 'การเงิน'])
+        );
+      allow update: if isValidId(donationId)
+        && isValidDonation(incoming())
+        && hasRole(['Super Admin', 'Admin', 'การเงิน'])
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['receiptNo', 'donorName', 'amount', 'purpose', 'channel', 'donatedAt', 'slipUrl', 'status', 'note']);
+      allow delete: if isValidId(donationId) && hasRole(['Super Admin', 'Admin', 'การเงิน']);
+    }
+
+    // 7. Confidential Volunteers & Contacts (PII Protected)
+    match /volunteers/{volunteerId} {
+      allow get: if isValidId(volunteerId) && hasRole(['Super Admin', 'Admin', 'หัวหน้ากู้ชีพ']);
+      allow list: if hasRole(['Super Admin', 'Admin', 'หัวหน้ากู้ชีพ']);
+      allow create: if isValidId(volunteerId)
+        && isValidVolunteer(incoming())
+        && incoming().id == volunteerId
+        && (
+          (incoming().status == 'pending' && incoming().adminNote == '')
+          || hasRole(['Super Admin', 'Admin', 'หัวหน้ากู้ชีพ'])
+        );
+      allow update: if isValidId(volunteerId)
+        && isValidVolunteer(incoming())
+        && hasRole(['Super Admin', 'Admin', 'หัวหน้ากู้ชีพ'])
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote']);
+      allow delete: if isValidId(volunteerId) && hasRole(['Super Admin', 'Admin']);
+    }
+
+    match /contacts/{contactId} {
+      allow get: if isValidId(contactId) && hasRole(['Super Admin', 'Admin', 'หัวหน้ากู้ชีพ']);
+      allow list: if hasRole(['Super Admin', 'Admin', 'หัวหน้ากู้ชีพ']);
+      allow create: if isValidId(contactId)
+        && isValidContact(incoming())
+        && incoming().id == contactId
+        && (
+          (incoming().status == 'new' && incoming().adminNote == '')
+          || hasRole(['Super Admin', 'Admin', 'หัวหน้ากู้ชีพ'])
+        );
+      allow update: if isValidId(contactId)
+        && isValidContact(incoming())
+        && hasRole(['Super Admin', 'Admin', 'หัวหน้ากู้ชีพ'])
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote']);
+      allow delete: if isValidId(contactId) && hasRole(['Super Admin', 'Admin']);
+    }
+
+    // 8. Admin Accounts & Directory (RBAC)
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(uid)
+        && isVerifiedUser()
+        && isValidAdminAccount(incoming())
+        && incoming().uid == uid
+        && (
+          (request.auth.uid == uid
+            && incoming().email == request.auth.token.email
+            && (
+              (isBootstrapAdmin() && incoming().role == 'Super Admin' && incoming().active == true)
+              || (
+                exists(/databases/$(database)/documents/admin_directory/$(request.auth.token.email))
+                && incoming().role == get(/databases/$(database)/documents/admin_directory/$(request.auth.token.email)).data.role
+                && incoming().active == get(/databases/$(database)/documents/admin_directory/$(request.auth.token.email)).data.active
+              )
+            ))
+          || isSuperAdmin()
+        );
+      allow update: if isValidId(uid)
+        && isValidAdminAccount(incoming())
+        && isSuperAdmin()
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'active', 'email']);
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    match /admin_directory/{email} {
+      allow get: if isValidEmailDocId(email)
+        && isVerifiedUser()
+        && (request.auth.token.email == email || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidEmailDocId(email)
+        && isValidAdminDirectory(incoming())
+        && incoming().email == email
+        && isSuperAdmin();
+      allow update: if isValidEmailDocId(email)
+        && isValidAdminDirectory(incoming())
+        && isSuperAdmin()
+        && incoming().email == existing().email
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'fullName', 'role', 'active']);
+      allow delete: if isValidEmailDocId(email) && isSuperAdmin();
+    }
+
+    // 9. Audit Logs (Append-only), Backups, & Error Logs
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && hasRole(['Super Admin', 'Admin']);
+      allow list: if hasRole(['Super Admin', 'Admin']);
+      allow create: if isValidId(logId)
+        && isAnyAdmin()
+        && isValidAuditLog(incoming())
+        && incoming().id == logId;
+      allow update, delete: if false;
+    }
+
+    match /backups/{backupId} {
+      allow get: if isValidId(backupId) && hasRole(['Super Admin', 'Admin']);
+      allow list: if hasRole(['Super Admin', 'Admin']);
+      allow create: if isValidId(backupId)
+        && hasRole(['Super Admin', 'Admin'])
+        && isValidBackupSnapshot(incoming())
+        && incoming().id == backupId;
+      allow update: if false;
+      allow delete: if isValidId(backupId) && isSuperAdmin();
+    }
+
+    match /error_logs/{errorId} {
+      allow get: if isValidId(errorId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(errorId)
+        && isValidErrorLog(incoming())
+        && incoming().id == errorId;
+      allow update: if false;
+      allow delete: if isValidId(errorId) && isSuperAdmin();
+    }
+  }
+}

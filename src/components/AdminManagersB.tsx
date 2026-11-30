@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Plus,
   Edit3,
@@ -12,6 +12,13 @@ import {
   Printer,
   FileText,
   ImagePlus,
+  Video,
+  FolderPlus,
+  Star,
+  Link2,
+  Clock,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import type {
   AdminAppState,
@@ -24,30 +31,62 @@ import type {
   DonationChannel,
   GalleryItem,
   GalleryCategory,
+  PhotoAlbum,
   VolunteerApplication,
   ContactMessage,
 } from '../types';
 import {
-  apiRequest,
   uploadAdminFile,
+  uploadAdminFileWithProgress,
   uploadAdminMultipleFiles,
+  deleteServerMediaFile,
+  generateImageThumbnailFile,
+  parseVideoEmbed,
   formatCurrency,
+  formatFileSize,
   formatThaiDate,
   isSafeUrl,
+  extractErrorMessage,
 } from '../lib/api';
+import {
+  type ActiveAdminContext,
+  type GalleryBatchUploadRow,
+  upsertNewsTx,
+  deleteNewsTx,
+  upsertActivityTx,
+  deleteActivityTx,
+  upsertAnnualEventTx,
+  deleteAnnualEventTx,
+  upsertDonationTx,
+  deleteDonationTx,
+  upsertPhotoAlbumTx,
+  deletePhotoAlbumTx,
+  setAlbumCoverTx,
+  addGalleryItemsTx,
+  updateGalleryItemTx,
+  deleteGalleryItemTx,
+  updateVolunteerTx,
+  deleteVolunteerTx,
+  updateContactTx,
+  deleteContactTx,
+} from '../lib/firestoreService';
 import { ImageWithFallback, Modal, ReceiptModal } from './SharedUI';
+import { UniversalVideoPlayer } from './MediaComponents';
 
 /* =========================================================
  * 1. NEWS CRUD MANAGER
  * ========================================================= */
 export const AdminNewsView: React.FC<{
   state: AdminAppState;
+  actor: ActiveAdminContext;
   onRefresh: () => Promise<void>;
-}> = ({ state, onRefresh }) => {
+}> = ({ state, actor, onRefresh }) => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<NewsItem | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [videoUploadPct, setVideoUploadPct] = useState<number | null>(null);
+  const [videoLinkInput, setVideoLinkInput] = useState('');
   const [errMsg, setErrMsg] = useState('');
   const [form, setForm] = useState({
     title: '',
@@ -56,14 +95,25 @@ export const AdminNewsView: React.FC<{
     coverImageUrl: '',
     galleryUrls: [] as string[],
     pdfUrl: '',
+    videoUrl: '',
+    videoType: '' as '' | 'upload' | 'youtube' | 'facebook',
+    isPinned: false,
     publishedAt: new Date().toISOString().slice(0, 10),
     isPublished: true,
     isApproved: true,
   });
 
+  const sortedNews = useMemo(() => {
+    return [...state.news].sort((a, b) => {
+      if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
+      return b.publishedAt.localeCompare(a.publishedAt);
+    });
+  }, [state.news]);
+
   const openNew = () => {
     setEditing(null);
     setErrMsg('');
+    setVideoLinkInput('');
     setForm({
       title: '',
       summary: '',
@@ -71,6 +121,9 @@ export const AdminNewsView: React.FC<{
       coverImageUrl: '',
       galleryUrls: [],
       pdfUrl: '',
+      videoUrl: '',
+      videoType: '',
+      isPinned: false,
       publishedAt: new Date().toISOString().slice(0, 10),
       isPublished: true,
       isApproved: true,
@@ -81,6 +134,7 @@ export const AdminNewsView: React.FC<{
   const openEdit = (n: NewsItem) => {
     setEditing(n);
     setErrMsg('');
+    setVideoLinkInput(n.videoType === 'youtube' || n.videoType === 'facebook' ? n.videoUrl || '' : '');
     setForm({
       title: n.title,
       summary: n.summary,
@@ -88,6 +142,9 @@ export const AdminNewsView: React.FC<{
       coverImageUrl: n.coverImageUrl,
       galleryUrls: n.galleryUrls,
       pdfUrl: n.pdfUrl,
+      videoUrl: n.videoUrl || '',
+      videoType: n.videoType || '',
+      isPinned: Boolean(n.isPinned),
       publishedAt: n.publishedAt,
       isPublished: n.isPublished,
       isApproved: n.isApproved,
@@ -100,46 +157,33 @@ export const AdminNewsView: React.FC<{
     setSaving(true);
     setErrMsg('');
     try {
-      if (editing) {
-        await apiRequest(`/api/admin/news/${editing.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(form),
-        });
-      } else {
-        await apiRequest('/api/admin/news', {
-          method: 'POST',
-          body: JSON.stringify(form),
-        });
-      }
+      await upsertNewsTx(actor, form, editing);
       setModalOpen(false);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const toggleField = async (n: NewsItem, field: 'isPublished' | 'isApproved') => {
+  const toggleField = async (n: NewsItem, field: 'isPublished' | 'isApproved' | 'isPinned') => {
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/news/${n.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ [field]: !n[field] }),
-      });
+      await upsertNewsTx(actor, { title: n.title, [field]: !n[field] }, n);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async (n: NewsItem) => {
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/news/${id}`, { method: 'DELETE' });
+      await deleteNewsTx(actor, n.id, n.title);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     }
   };
 
@@ -154,7 +198,7 @@ export const AdminNewsView: React.FC<{
         <div>
           <h2 className="text-lg font-bold text-[#0B1F3A]">จัดการข่าวประชาสัมพันธ์ ({state.news.length} ข่าว)</h2>
           <p className="text-xs text-slate-500">
-            เพิ่ม แก้ไข ลบ ซ่อน/แสดง อนุมัติข่าว แนบหลายรูปภาพ และแนบไฟล์ PDF
+            เพิ่ม แก้ไข ลบ ปักหมุดข่าวสำคัญ ซ่อน/แสดง อนุมัติข่าว แนบหลายรูปภาพ แนบวิดีโอ และไฟล์ PDF
           </p>
         </div>
         <button
@@ -168,7 +212,7 @@ export const AdminNewsView: React.FC<{
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        {state.news.length === 0 ? (
+        {sortedNews.length === 0 ? (
           <div className="p-10 text-center text-sm text-slate-500">
             ยังไม่มีข่าวประชาสัมพันธ์ คลิก &ldquo;เพิ่มข่าวประชาสัมพันธ์&rdquo; เพื่อเริ่มต้น
           </div>
@@ -179,18 +223,49 @@ export const AdminNewsView: React.FC<{
                 <tr>
                   <th className="px-4 py-3">วันที่</th>
                   <th className="px-4 py-3">หัวข้อข่าว</th>
+                  <th className="px-4 py-3">ปักหมุด</th>
                   <th className="px-4 py-3">เผยแพร่</th>
                   <th className="px-4 py-3">อนุมัติ</th>
                   <th className="px-4 py-3 text-right">จัดการ</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {state.news.map((n) => (
+                {sortedNews.map((n) => (
                   <tr key={n.id} className="hover:bg-slate-50">
                     <td className="px-4 py-3 tabular-nums text-xs text-slate-600">
                       {formatThaiDate(n.publishedAt)}
                     </td>
-                    <td className="px-4 py-3 font-semibold text-slate-900">{n.title}</td>
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-slate-900">{n.title}</div>
+                      {(n.videoUrl || n.pdfUrl) && (
+                        <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
+                          {n.videoUrl && (
+                            <span className="inline-flex items-center gap-1 text-[#C81E1E]">
+                              <Video className="w-3 h-3" />
+                              <span>วิดีโอ</span>
+                            </span>
+                          )}
+                          {n.pdfUrl && (
+                            <span className="inline-flex items-center gap-1 text-blue-700">
+                              <FileText className="w-3 h-3" />
+                              <span>PDF</span>
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <button
+                        type="button"
+                        onClick={() => toggleField(n, 'isPinned')}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold cursor-pointer ${
+                          n.isPinned ? 'bg-red-50 text-[#C81E1E]' : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
+                        <Pin className="w-3.5 h-3.5" />
+                        <span>{n.isPinned ? 'ปักหมุด' : 'ปกติ'}</span>
+                      </button>
+                    </td>
                     <td className="px-4 py-3">
                       <button
                         type="button"
@@ -227,7 +302,7 @@ export const AdminNewsView: React.FC<{
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDelete(n.id)}
+                          onClick={() => handleDelete(n)}
                           className="p-1.5 text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -439,7 +514,110 @@ export const AdminNewsView: React.FC<{
             )}
           </div>
 
-          <div className="flex items-center gap-6 pt-1 text-sm">
+          {/* Video Attachment Section */}
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-bold text-[#0B1F3A] flex items-center gap-1.5">
+                <Video className="w-4 h-4 text-[#C81E1E]" />
+                <span>แนบวิดีโอประกอบข่าว (MP4/MOV/WEBM หรือลิงก์ YouTube / Facebook)</span>
+              </label>
+              {form.videoUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForm((prev) => ({ ...prev, videoUrl: '', videoType: '' }));
+                    setVideoLinkInput('');
+                  }}
+                  className="text-xs text-red-600 hover:underline cursor-pointer"
+                >
+                  ลบวิดีโอ
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <label className="inline-flex items-center justify-center gap-2 px-3.5 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold rounded-lg cursor-pointer shrink-0">
+                <Upload className="w-3.5 h-3.5" />
+                <span>
+                  {videoUploadPct !== null
+                    ? `กำลังอัปโหลด ${videoUploadPct}%`
+                    : 'อัปโหลดไฟล์วิดีโอ'}
+                </span>
+                <input
+                  type="file"
+                  accept=".mp4,.mov,.avi,.webm"
+                  disabled={uploading || videoUploadPct !== null}
+                  onChange={async (e) => {
+                    const input = e.target;
+                    const f = input.files?.[0];
+                    if (!f) return;
+                    setErrMsg('');
+                    setVideoUploadPct(0);
+                    try {
+                      const up = await uploadAdminFileWithProgress(f, (pct) => setVideoUploadPct(pct));
+                      setForm((prev) => ({ ...prev, videoUrl: up.url, videoType: 'upload' }));
+                      setVideoLinkInput('');
+                    } catch (err) {
+                      setErrMsg(extractErrorMessage(err));
+                    } finally {
+                      setVideoUploadPct(null);
+                      input.value = '';
+                    }
+                  }}
+                  className="hidden"
+                />
+              </label>
+
+              <div className="flex-1 flex gap-2">
+                <input
+                  type="url"
+                  value={videoLinkInput}
+                  onChange={(e) => setVideoLinkInput(e.target.value)}
+                  placeholder="หรือวางลิงก์ YouTube / Facebook Video แล้วกดใช้ลิงก์"
+                  className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const clean = videoLinkInput.trim();
+                    if (!clean || !isSafeUrl(clean)) {
+                      setErrMsg('กรุณากรอก URL วิดีโอที่ขึ้นต้นด้วย http:// หรือ https://');
+                      return;
+                    }
+                    const parsed = parseVideoEmbed(clean);
+                    setForm((prev) => ({
+                      ...prev,
+                      videoUrl: clean,
+                      videoType: parsed.kind === 'youtube' ? 'youtube' : parsed.kind === 'facebook' ? 'facebook' : 'upload',
+                    }));
+                  }}
+                  className="px-3 py-2 bg-[#0B1F3A] text-white text-xs font-semibold rounded-lg cursor-pointer shrink-0"
+                >
+                  ใช้ลิงก์
+                </button>
+              </div>
+            </div>
+
+            {videoUploadPct !== null && (
+              <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                <div className="h-full bg-[#C81E1E]" style={{ width: `${videoUploadPct}%` }} />
+              </div>
+            )}
+
+            {form.videoUrl && isSafeUrl(form.videoUrl) && (
+              <UniversalVideoPlayer url={form.videoUrl} title={form.title || 'วิดีโอประกอบข่าว'} />
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-6 pt-1 text-sm">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.isPinned}
+                onChange={(e) => setForm({ ...form, isPinned: e.target.checked })}
+              />
+              <span className="font-semibold text-[#C81E1E]">ปักหมุดข่าวสำคัญ (แสดงอันดับแรก)</span>
+            </label>
             <label className="inline-flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
@@ -468,7 +646,7 @@ export const AdminNewsView: React.FC<{
             </button>
             <button
               type="submit"
-              disabled={saving || uploading}
+              disabled={saving || uploading || videoUploadPct !== null}
               className="px-5 py-2 bg-[#0B1F3A] disabled:opacity-50 text-white text-sm font-semibold rounded-lg cursor-pointer"
             >
               {saving ? 'กำลังบันทึก...' : 'บันทึกข่าว'}
@@ -496,36 +674,44 @@ const ACT_CATEGORIES: ActivityCategory[] = [
 
 export const AdminActivitiesView: React.FC<{
   state: AdminAppState;
+  actor: ActiveAdminContext;
   onRefresh: () => Promise<void>;
-}> = ({ state, onRefresh }) => {
+}> = ({ state, actor, onRefresh }) => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ActivityItem | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [videoUploadPct, setVideoUploadPct] = useState<number | null>(null);
+  const [videoLinkInput, setVideoLinkInput] = useState('');
   const [errMsg, setErrMsg] = useState('');
   const [form, setForm] = useState({
     title: '',
     description: '',
     category: 'ช่วยเหลือผู้ประสบอัคคีภัย' as ActivityCategory,
     eventDate: new Date().toISOString().slice(0, 10),
+    eventTime: '',
     location: '',
     participantCount: 0,
     mapUrl: '',
     galleryUrls: [] as string[],
+    videoUrls: [] as string[],
   });
 
   const openNew = () => {
     setEditing(null);
     setErrMsg('');
+    setVideoLinkInput('');
     setForm({
       title: '',
       description: '',
       category: 'ช่วยเหลือผู้ประสบอัคคีภัย',
       eventDate: new Date().toISOString().slice(0, 10),
+      eventTime: '09:00 - 16:00 น.',
       location: 'จังหวัดสมุทรปราการ',
       participantCount: 0,
       mapUrl: '',
       galleryUrls: [],
+      videoUrls: [],
     });
     setModalOpen(true);
   };
@@ -533,15 +719,18 @@ export const AdminActivitiesView: React.FC<{
   const openEdit = (a: ActivityItem) => {
     setEditing(a);
     setErrMsg('');
+    setVideoLinkInput('');
     setForm({
       title: a.title,
       description: a.description,
       category: a.category,
       eventDate: a.eventDate,
+      eventTime: a.eventTime || '',
       location: a.location,
       participantCount: a.participantCount,
       mapUrl: a.mapUrl,
       galleryUrls: a.galleryUrls,
+      videoUrls: a.videoUrls || [],
     });
     setModalOpen(true);
   };
@@ -551,33 +740,23 @@ export const AdminActivitiesView: React.FC<{
     setSaving(true);
     setErrMsg('');
     try {
-      if (editing) {
-        await apiRequest(`/api/admin/activities/${editing.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(form),
-        });
-      } else {
-        await apiRequest('/api/admin/activities', {
-          method: 'POST',
-          body: JSON.stringify(form),
-        });
-      }
+      await upsertActivityTx(actor, form, editing?.id);
       setModalOpen(false);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async (a: ActivityItem) => {
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/activities/${id}`, { method: 'DELETE' });
+      await deleteActivityTx(actor, a.id, a.title);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     }
   };
 
@@ -592,7 +771,7 @@ export const AdminActivitiesView: React.FC<{
         <div>
           <h2 className="text-lg font-bold text-[#0B1F3A]">จัดการกิจกรรมมูลนิธิ ({state.activities.length} กิจกรรม)</h2>
           <p className="text-xs text-slate-500">
-            เพิ่ม แก้ไข ลบ กิจกรรม แนบรูปภาพ Gallery ไม่จำกัด และพิกัด Google Maps
+            เพิ่ม แก้ไข ลบ กิจกรรม แนบหลายรูปภาพ หลายวิดีโอ เวลากิจกรรม และพิกัด Google Maps
           </p>
         </div>
         <button
@@ -618,7 +797,9 @@ export const AdminActivitiesView: React.FC<{
                 <p className="text-xs font-semibold text-[#C81E1E]">{a.category}</p>
                 <h3 className="text-base font-bold text-slate-900 mt-0.5 line-clamp-2">{a.title}</h3>
                 <p className="text-xs text-slate-500 mt-1 tabular-nums">
-                  {formatThaiDate(a.eventDate)} · {a.galleryUrls.length} รูป
+                  {formatThaiDate(a.eventDate)}
+                  {a.eventTime ? ` · ${a.eventTime}` : ''} · {a.galleryUrls.length} รูป
+                  {a.videoUrls && a.videoUrls.length > 0 ? ` · ${a.videoUrls.length} วิดีโอ` : ''}
                 </p>
               </div>
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
@@ -632,7 +813,7 @@ export const AdminActivitiesView: React.FC<{
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleDelete(a.id)}
+                  onClick={() => handleDelete(a)}
                   className="p-1.5 text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -667,7 +848,7 @@ export const AdminActivitiesView: React.FC<{
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="sm:col-span-2">
+            <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">หมวดหมู่กิจกรรม</label>
               <select
                 value={form.category}
@@ -687,6 +868,16 @@ export const AdminActivitiesView: React.FC<{
                 type="date"
                 value={form.eventDate}
                 onChange={(e) => setForm({ ...form, eventDate: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">เวลาจัดกิจกรรม</label>
+              <input
+                type="text"
+                value={form.eventTime}
+                onChange={(e) => setForm({ ...form, eventTime: e.target.value })}
+                placeholder="เช่น 09:00 - 16:00 น."
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
               />
             </div>
@@ -796,6 +987,99 @@ export const AdminActivitiesView: React.FC<{
             )}
           </div>
 
+          {/* Videos section */}
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+            <label className="block text-xs font-bold text-[#0B1F3A]">
+              วิดีโอกิจกรรม ({form.videoUrls.length} วิดีโอ)
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <label className="inline-flex items-center justify-center gap-2 px-3.5 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold rounded-lg cursor-pointer shrink-0">
+                <Video className="w-3.5 h-3.5 text-[#C81E1E]" />
+                <span>
+                  {videoUploadPct !== null ? `อัปโหลดวิดีโอ ${videoUploadPct}%` : 'อัปโหลดวิดีโอ'}
+                </span>
+                <input
+                  type="file"
+                  accept=".mp4,.mov,.avi,.webm"
+                  disabled={videoUploadPct !== null}
+                  onChange={async (e) => {
+                    const input = e.target;
+                    const f = input.files?.[0];
+                    if (!f) return;
+                    setErrMsg('');
+                    setVideoUploadPct(0);
+                    try {
+                      const up = await uploadAdminFileWithProgress(f, (pct) => setVideoUploadPct(pct));
+                      setForm((prev) => ({ ...prev, videoUrls: [...prev.videoUrls, up.url] }));
+                    } catch (err) {
+                      setErrMsg(extractErrorMessage(err));
+                    } finally {
+                      setVideoUploadPct(null);
+                      input.value = '';
+                    }
+                  }}
+                  className="hidden"
+                />
+              </label>
+
+              <div className="flex-1 flex gap-2">
+                <input
+                  type="url"
+                  value={videoLinkInput}
+                  onChange={(e) => setVideoLinkInput(e.target.value)}
+                  placeholder="หรือวางลิงก์ YouTube / Facebook Video แล้วกดเพิ่ม"
+                  className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const clean = videoLinkInput.trim();
+                    if (!clean || !isSafeUrl(clean)) {
+                      setErrMsg('กรุณากรอก URL วิดีโอที่ถูกต้อง');
+                      return;
+                    }
+                    setForm((prev) => ({ ...prev, videoUrls: [...prev.videoUrls, clean] }));
+                    setVideoLinkInput('');
+                  }}
+                  className="px-3 py-2 bg-[#0B1F3A] text-white text-xs font-semibold rounded-lg cursor-pointer shrink-0"
+                >
+                  เพิ่มลิงก์
+                </button>
+              </div>
+            </div>
+
+            {videoUploadPct !== null && (
+              <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                <div className="h-full bg-[#C81E1E]" style={{ width: `${videoUploadPct}%` }} />
+              </div>
+            )}
+
+            {form.videoUrls.length > 0 && (
+              <div className="space-y-1.5">
+                {form.videoUrls.map((vUrl, idx) => (
+                  <div
+                    key={`${vUrl}-${idx}`}
+                    className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs"
+                  >
+                    <span className="truncate font-mono text-slate-700">{vUrl}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          videoUrls: prev.videoUrls.filter((_, i) => i !== idx),
+                        }))
+                      }
+                      className="text-red-600 hover:underline shrink-0 cursor-pointer"
+                    >
+                      ลบ
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
             <button
               type="button"
@@ -806,7 +1090,7 @@ export const AdminActivitiesView: React.FC<{
             </button>
             <button
               type="submit"
-              disabled={saving || uploading}
+              disabled={saving || uploading || videoUploadPct !== null}
               className="px-5 py-2 bg-[#0B1F3A] disabled:opacity-50 text-white text-sm font-semibold rounded-lg cursor-pointer"
             >
               {saving ? 'กำลังบันทึก...' : 'บันทึกกิจกรรม'}
@@ -823,8 +1107,9 @@ export const AdminActivitiesView: React.FC<{
  * ========================================================= */
 export const AdminAnnualEventsView: React.FC<{
   state: AdminAppState;
+  actor: ActiveAdminContext;
   onRefresh: () => Promise<void>;
-}> = ({ state, onRefresh }) => {
+}> = ({ state, actor, onRefresh }) => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<AnnualEvent | null>(null);
   const [saving, setSaving] = useState(false);
@@ -878,33 +1163,23 @@ export const AdminAnnualEventsView: React.FC<{
     setSaving(true);
     setErrMsg('');
     try {
-      if (editing) {
-        await apiRequest(`/api/admin/annual-events/${editing.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(form),
-        });
-      } else {
-        await apiRequest('/api/admin/annual-events', {
-          method: 'POST',
-          body: JSON.stringify(form),
-        });
-      }
+      await upsertAnnualEventTx(actor, form, editing?.id);
       setModalOpen(false);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async (evt: AnnualEvent) => {
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/annual-events/${id}`, { method: 'DELETE' });
+      await deleteAnnualEventTx(actor, evt.id, evt.title);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     }
   };
 
@@ -970,7 +1245,7 @@ export const AdminAnnualEventsView: React.FC<{
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDelete(evt.id)}
+                          onClick={() => handleDelete(evt)}
                           className="p-1.5 text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -1161,8 +1436,9 @@ export const AdminAnnualEventsView: React.FC<{
  * ========================================================= */
 export const AdminDonationsView: React.FC<{
   state: AdminAppState;
+  actor: ActiveAdminContext;
   onRefresh: () => Promise<void>;
-}> = ({ state, onRefresh }) => {
+}> = ({ state, actor, onRefresh }) => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<DonationRecord | null>(null);
   const [slipPreview, setSlipPreview] = useState<string | null>(null);
@@ -1214,46 +1490,33 @@ export const AdminDonationsView: React.FC<{
     setSaving(true);
     setErrMsg('');
     try {
-      if (editing) {
-        await apiRequest(`/api/admin/donations/${editing.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(form),
-        });
-      } else {
-        await apiRequest('/api/admin/donations', {
-          method: 'POST',
-          body: JSON.stringify(form),
-        });
-      }
+      await upsertDonationTx(actor, form, editing);
       setModalOpen(false);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const setStatus = async (id: string, status: 'verified' | 'rejected') => {
+  const setStatus = async (d: DonationRecord, status: 'verified' | 'rejected') => {
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/donations/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ status }),
-      });
+      await upsertDonationTx(actor, { status }, d);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async (d: DonationRecord) => {
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/donations/${id}`, { method: 'DELETE' });
+      await deleteDonationTx(actor, d.id, d.receiptNo);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     }
   };
 
@@ -1342,7 +1605,7 @@ export const AdminDonationsView: React.FC<{
                           <>
                             <button
                               type="button"
-                              onClick={() => setStatus(d.id, 'verified')}
+                              onClick={() => setStatus(d, 'verified')}
                               className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer"
                               title="ยืนยันยอด"
                             >
@@ -1350,7 +1613,7 @@ export const AdminDonationsView: React.FC<{
                             </button>
                             <button
                               type="button"
-                              onClick={() => setStatus(d.id, 'rejected')}
+                              onClick={() => setStatus(d, 'rejected')}
                               className="p-1.5 text-red-700 hover:bg-red-50 rounded cursor-pointer"
                               title="ปฏิเสธ"
                             >
@@ -1376,7 +1639,7 @@ export const AdminDonationsView: React.FC<{
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDelete(d.id)}
+                          onClick={() => handleDelete(d)}
                           className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -1530,38 +1793,166 @@ const GAL_CATEGORIES: GalleryCategory[] = [
   'ผู้บริจาค',
 ];
 
+interface StagedImageItem {
+  localId: string;
+  file: File;
+  previewUrl: string;
+  title: string;
+  description: string;
+  category: GalleryCategory;
+  eventDate: string;
+  albumId: string;
+  allowDownload: boolean;
+  isCover: boolean;
+  progress: number;
+}
+
 export const AdminGalleryView: React.FC<{
   state: AdminAppState;
+  actor: ActiveAdminContext;
   onRefresh: () => Promise<void>;
-}> = ({ state, onRefresh }) => {
-  const [uploadCat, setUploadCat] = useState<GalleryCategory>('งานกู้ชีพ');
+}> = ({ state, actor, onRefresh }) => {
+  const [uploadCat, setUploadCat] = useState<GalleryCategory>('ช่วยเหลือประชาชน');
+  const [uploadAlbumId, setUploadAlbumId] = useState<string>('');
+  const [uploadEventDate, setUploadEventDate] = useState<string>(new Date().toISOString().slice(0, 10));
   const [dragging, setDragging] = useState(false);
+  const [stagedItems, setStagedItems] = useState<StagedImageItem[]>([]);
   const [uploading, setUploading] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [overallPct, setOverallPct] = useState(0);
   const [errMsg, setErrMsg] = useState('');
+
+  // Filters for existing gallery
+  const [filterAlbumId, setFilterAlbumId] = useState('ทั้งหมด');
+  const [filterCat, setFilterCat] = useState<'ทั้งหมด' | GalleryCategory>('ทั้งหมด');
+
+  // Edit photo modal
   const [editing, setEditing] = useState<GalleryItem | null>(null);
   const [editTitle, setEditTitle] = useState('');
-  const [editCat, setEditCat] = useState<GalleryCategory>('งานกู้ชีพ');
+  const [editCat, setEditCat] = useState<GalleryCategory>('ช่วยเหลือประชาชน');
+  const [editDesc, setEditDesc] = useState('');
+  const [editDate, setEditDate] = useState('');
+  const [editAlbumId, setEditAlbumId] = useState('');
+  const [editAllowDownload, setEditAllowDownload] = useState(true);
+  const [saving, setSaving] = useState(false);
 
-  const handleFiles = async (files: File[]) => {
-    if (!files.length) return;
+  // Album create/edit modal
+  const [albumModalOpen, setAlbumModalOpen] = useState(false);
+  const [editingAlbum, setEditingAlbum] = useState<PhotoAlbum | null>(null);
+  const [albumForm, setAlbumForm] = useState({
+    title: '',
+    description: '',
+    category: 'ช่วยเหลือประชาชน' as GalleryCategory,
+    eventDate: new Date().toISOString().slice(0, 10),
+    allowDownload: true,
+  });
+
+  useEffect(() => {
+    return () => {
+      for (const s of stagedItems) {
+        URL.revokeObjectURL(s.previewUrl);
+      }
+    };
+  }, [stagedItems]);
+
+  const queueFilesForPreview = (files: File[]) => {
+    setErrMsg('');
+    const valid: StagedImageItem[] = [];
+    for (const file of files) {
+      if (!/\.(jpg|jpeg|png|webp)$/i.test(file.name)) {
+        setErrMsg('ข้ามไฟล์ที่ไม่ใช่รูปภาพ JPG, JPEG, PNG หรือ WEBP');
+        continue;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        setErrMsg(`ไฟล์ ${file.name} มีขนาดเกิน 15MB`);
+        continue;
+      }
+      valid.push({
+        localId: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+        title: file.name.replace(/\.[^.]+$/, ''),
+        description: '',
+        category: uploadCat,
+        eventDate: uploadEventDate,
+        albumId: uploadAlbumId,
+        allowDownload: true,
+        isCover: false,
+        progress: 0,
+      });
+    }
+    if (valid.length > 0) {
+      setStagedItems((prev) => [...prev, ...valid]);
+    }
+  };
+
+  const removeStagedItem = (localId: string) => {
+    setStagedItems((prev) => {
+      const target = prev.find((x) => x.localId === localId);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((x) => x.localId !== localId);
+    });
+  };
+
+  const clearStagedQueue = () => {
+    for (const s of stagedItems) URL.revokeObjectURL(s.previewUrl);
+    setStagedItems([]);
+  };
+
+  const handleUploadStaged = async () => {
+    if (stagedItems.length === 0) return;
     setUploading(true);
+    setOverallPct(0);
     setErrMsg('');
     try {
-      const uploaded = await uploadAdminMultipleFiles(files);
-      await apiRequest('/api/admin/gallery', {
-        method: 'POST',
-        body: JSON.stringify({
-          items: uploaded.files.map((f) => ({
-            title: f.filename.replace(/\.[^.]+$/, ''),
-            category: uploadCat,
-            imageUrl: f.url,
-          })),
-        }),
-      });
+      const rows: GalleryBatchUploadRow[] = [];
+      for (let i = 0; i < stagedItems.length; i++) {
+        const item = stagedItems[i];
+        let thumbnailUrl = '';
+        let resolution = '';
+
+        const thumbMeta = await generateImageThumbnailFile(item.file, 480);
+        if (thumbMeta) {
+          resolution = thumbMeta.resolution;
+          const upThumb = await uploadAdminFile(thumbMeta.thumbFile);
+          thumbnailUrl = upThumb.url;
+        }
+
+        const upMain = await uploadAdminFileWithProgress(item.file, (pct) => {
+          setStagedItems((prev) =>
+            prev.map((x) => (x.localId === item.localId ? { ...x, progress: pct } : x))
+          );
+          const totalPct = Math.round(((i + pct / 100) / stagedItems.length) * 100);
+          setOverallPct(totalPct);
+        });
+
+        rows.push({
+          title: item.title,
+          description: item.description,
+          category: item.category,
+          eventDate: item.eventDate,
+          albumId: item.albumId,
+          allowDownload: item.allowDownload,
+          isCover: item.isCover,
+          imageUrl: upMain.url,
+          thumbnailUrl: thumbnailUrl || upMain.url,
+          fileSize: upMain.size || item.file.size,
+          fileName: upMain.filename || item.file.name,
+          mimeType: upMain.mimeType || item.file.type,
+          resolution,
+        });
+      }
+
+      const firstAlbumId = rows.find((r) => r.albumId)?.albumId;
+      const targetAlbum = firstAlbumId
+        ? state.photoAlbums.find((a) => a.id === firstAlbumId) || null
+        : null;
+
+      await addGalleryItemsTx(actor, rows, targetAlbum);
+      clearStagedQueue();
+      setOverallPct(100);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     } finally {
       setUploading(false);
     }
@@ -1573,53 +1964,238 @@ export const AdminGalleryView: React.FC<{
     setSaving(true);
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/gallery/${editing.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ title: editTitle, category: editCat }),
+      await updateGalleryItemTx(actor, editing, {
+        title: editTitle,
+        category: editCat,
+        imageUrl: editing.imageUrl,
+        description: editDesc,
+        eventDate: editDate,
+        albumId: editAlbumId,
+        allowDownload: editAllowDownload,
       });
       setEditing(null);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleSetAlbumCover = async (g: GalleryItem) => {
+    if (!g.albumId) return;
+    const alb = state.photoAlbums.find((a) => a.id === g.albumId);
+    if (!alb) return;
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/gallery/${id}`, { method: 'DELETE' });
+      const albumPhotos = state.gallery.filter((x) => x.albumId === alb.id);
+      await setAlbumCoverTx(actor, alb, g, albumPhotos);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     }
   };
 
+  const handleDelete = async (g: GalleryItem) => {
+    setErrMsg('');
+    try {
+      await deleteGalleryItemTx(actor, g.id, g.mediaFileId);
+      await deleteServerMediaFile(g.imageUrl);
+      if (g.thumbnailUrl && g.thumbnailUrl !== g.imageUrl) {
+        await deleteServerMediaFile(g.thumbnailUrl);
+      }
+      await onRefresh();
+    } catch (err) {
+      setErrMsg(extractErrorMessage(err));
+    }
+  };
+
+  const handleSaveAlbum = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setErrMsg('');
+    try {
+      const saved = await upsertPhotoAlbumTx(actor, albumForm, editingAlbum);
+      if (!editingAlbum) setUploadAlbumId(saved.id);
+      setAlbumModalOpen(false);
+      await onRefresh();
+    } catch (err) {
+      setErrMsg(extractErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteAlbum = async (alb: PhotoAlbum) => {
+    setErrMsg('');
+    try {
+      await deletePhotoAlbumTx(actor, alb.id, alb.title);
+      if (filterAlbumId === alb.id) setFilterAlbumId('ทั้งหมด');
+      if (uploadAlbumId === alb.id) setUploadAlbumId('');
+      await onRefresh();
+    } catch (err) {
+      setErrMsg(extractErrorMessage(err));
+    }
+  };
+
+  const filteredGallery = useMemo(() => {
+    return state.gallery.filter((g) => {
+      if (filterAlbumId !== 'ทั้งหมด' && g.albumId !== filterAlbumId) return false;
+      if (filterCat !== 'ทั้งหมด' && g.category !== filterCat) return false;
+      return true;
+    });
+  }, [state.gallery, filterAlbumId, filterCat]);
+
   return (
     <div className="space-y-6">
-      {errMsg && !editing && (
+      {errMsg && !editing && !albumModalOpen && (
         <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-xl text-sm">
           {errMsg}
         </div>
       )}
+
+      {/* Photo Albums Manager */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-lg font-bold text-[#0B1F3A]">
+              จัดการอัลบั้มรูปภาพ ({state.photoAlbums.length} อัลบั้ม)
+            </h2>
+            <p className="text-xs text-slate-500">
+              สร้างอัลบั้มกิจกรรม กำหนดภาพปกอัลบั้ม และสิทธิ์ดาวน์โหลดรูปภาพ
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setEditingAlbum(null);
+              setAlbumForm({
+                title: '',
+                description: '',
+                category: 'ช่วยเหลือประชาชน',
+                eventDate: new Date().toISOString().slice(0, 10),
+                allowDownload: true,
+              });
+              setAlbumModalOpen(true);
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-[#0B1F3A] hover:bg-[#122D52] text-white text-xs sm:text-sm font-semibold rounded-lg cursor-pointer"
+          >
+            <FolderPlus className="w-4 h-4" />
+            <span>สร้างอัลบั้มใหม่</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {state.photoAlbums.map((alb) => {
+            const count = state.gallery.filter((g) => g.albumId === alb.id).length;
+            return (
+              <div
+                key={alb.id}
+                className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/50 flex flex-col"
+              >
+                <div className="flex items-center gap-3 p-3.5">
+                  <ImageWithFallback
+                    src={alb.coverImageUrl}
+                    alt={alb.title}
+                    className="w-16 h-16 rounded-lg object-cover border border-slate-200 shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-[#C81E1E]">{alb.category}</p>
+                    <h3 className="text-sm font-bold text-slate-900 truncate">{alb.title}</h3>
+                    <p className="text-xs text-slate-500 tabular-nums mt-0.5">
+                      {count} รูป · {formatThaiDate(alb.eventDate)}
+                    </p>
+                  </div>
+                </div>
+                <div className="px-3.5 py-2 border-t border-slate-200 bg-white flex items-center justify-between text-xs">
+                  <span className="inline-flex items-center gap-1 text-slate-500">
+                    {alb.allowDownload ? (
+                      <>
+                        <Unlock className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>ดาวน์โหลดได้</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-3.5 h-3.5 text-slate-400" />
+                        <span>ห้ามดาวน์โหลด</span>
+                      </>
+                    )}
+                  </span>
+                  <div className="inline-flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingAlbum(alb);
+                        setAlbumForm({
+                          title: alb.title,
+                          description: alb.description,
+                          category: alb.category,
+                          eventDate: alb.eventDate,
+                          allowDownload: alb.allowDownload,
+                        });
+                        setAlbumModalOpen(true);
+                      }}
+                      className="text-[#0B1F3A] font-semibold hover:underline cursor-pointer"
+                    >
+                      แก้ไข
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteAlbum(alb)}
+                      className="text-red-600 hover:underline cursor-pointer"
+                    >
+                      ลบ
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Multi-Image Upload + Pre-save Preview Queue */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="text-lg font-bold text-[#0B1F3A]">คลังภาพมูลนิธิ ({state.gallery.length} ภาพ)</h2>
-            <p className="text-xs text-slate-500">ลากวาง (Drag & Drop) ไฟล์ JPG, PNG, WEBP เพื่ออัปโหลดได้ทันที</p>
+            <h2 className="text-lg font-bold text-[#0B1F3A]">
+              อัปโหลดรูปภาพเข้าคลังภาพ (พร้อมพรีวิวก่อนบันทึก)
+            </h2>
+            <p className="text-xs text-slate-500">
+              รองรับ JPG, JPEG, PNG, WEBP อัปโหลดหลายไฟล์พร้อมกัน พร้อมสร้าง Thumbnail อัตโนมัติ
+            </p>
           </div>
-          <select
-            value={uploadCat}
-            onChange={(e) => setUploadCat(e.target.value as GalleryCategory)}
-            className="px-3.5 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-          >
-            {GAL_CATEGORIES.map((c) => (
-              <option key={c} value={c}>
-                หมวดหมู่: {c}
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={uploadAlbumId}
+              onChange={(e) => setUploadAlbumId(e.target.value)}
+              className="px-3 py-2 border border-slate-300 rounded-lg text-xs sm:text-sm bg-white"
+            >
+              <option value="">ไม่ระบุอัลบั้ม</option>
+              {state.photoAlbums.map((a) => (
+                <option key={a.id} value={a.id}>
+                  อัลบั้ม: {a.title}
+                </option>
+              ))}
+            </select>
+            <select
+              value={uploadCat}
+              onChange={(e) => setUploadCat(e.target.value as GalleryCategory)}
+              className="px-3 py-2 border border-slate-300 rounded-lg text-xs sm:text-sm bg-white"
+            >
+              {GAL_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  หมวดหมู่: {c}
+                </option>
+              ))}
+            </select>
+            <input
+              type="date"
+              value={uploadEventDate}
+              onChange={(e) => setUploadEventDate(e.target.value)}
+              className="px-3 py-2 border border-slate-300 rounded-lg text-xs sm:text-sm bg-white"
+            />
+          </div>
         </div>
 
         <label
@@ -1631,7 +2207,7 @@ export const AdminGalleryView: React.FC<{
           onDrop={(e) => {
             e.preventDefault();
             setDragging(false);
-            handleFiles(Array.from(e.dataTransfer.files));
+            queueFilesForPreview(Array.from(e.dataTransfer.files));
           }}
           className={`flex flex-col items-center justify-center p-8 border-2 border-dashed rounded-xl cursor-pointer transition-colors ${
             dragging ? 'border-[#C81E1E] bg-red-50/40' : 'border-slate-300 bg-slate-50 hover:border-[#0B1F3A]'
@@ -1639,59 +2215,315 @@ export const AdminGalleryView: React.FC<{
         >
           <Upload className="w-7 h-7 text-[#0B1F3A] mb-2" />
           <p className="text-sm font-semibold text-slate-800">
-            {uploading ? 'กำลังอัปโหลดรูปภาพ...' : 'ลากไฟล์รูปภาพมาวางที่นี่ หรือคลิกเพื่อเลือกหลายไฟล์'}
+            ลากไฟล์รูปภาพหลายไฟล์มาวางที่นี่ หรือคลิกเพื่อเลือกรูปภาพ (แสดงตัวอย่างก่อนบันทึก)
           </p>
-          <p className="text-xs text-slate-500 mt-1">รองรับ JPG, PNG, WEBP ขนาดไม่เกิน 10MB ต่อไฟล์</p>
+          <p className="text-xs text-slate-500 mt-1">
+            รองรับ JPG, JPEG, PNG, WEBP สูงสุด 15MB ต่อไฟล์ · สร้าง Thumbnail อัตโนมัติ
+          </p>
           <input
             type="file"
             multiple
             accept=".jpg,.jpeg,.png,.webp"
             disabled={uploading}
-            onChange={async (e) => {
+            onChange={(e) => {
               const input = e.target;
-              await handleFiles(Array.from(input.files || []));
+              queueFilesForPreview(Array.from(input.files || []));
               input.value = '';
             }}
             className="hidden"
           />
         </label>
-      </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
-        {state.gallery.map((g) => (
-          <div key={g.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
-            <ImageWithFallback src={g.imageUrl} alt={g.title} className="w-full h-44 object-cover" />
-            <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
-              <div>
-                <p className="text-xs font-semibold text-[#C81E1E]">{g.category}</p>
-                <p className="text-sm font-semibold text-slate-900 line-clamp-2 mt-0.5">{g.title}</p>
-              </div>
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+        {/* Staged Preview Queue */}
+        {stagedItems.length > 0 && (
+          <div className="border border-slate-200 rounded-xl p-4 bg-slate-50 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-sm font-bold text-[#0B1F3A]">
+                รูปภาพรอการบันทึก ({stagedItems.length} รูป) — แก้ไขรายละเอียดก่อนอัปโหลดได้
+              </p>
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditing(g);
-                    setEditTitle(g.title);
-                    setEditCat(g.category);
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-xs font-semibold rounded cursor-pointer"
+                  disabled={uploading}
+                  onClick={clearStagedQueue}
+                  className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-200 rounded-lg cursor-pointer"
                 >
-                  <Edit3 className="w-3.5 h-3.5" />
-                  <span>แก้ไข</span>
+                  ล้างคิว
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleDelete(g.id)}
-                  className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                  disabled={uploading}
+                  onClick={handleUploadStaged}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-[#C81E1E] hover:bg-[#9B1C1C] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold rounded-lg cursor-pointer"
                 >
-                  <Trash2 className="w-4 h-4" />
+                  <Upload className="w-4 h-4" />
+                  <span>
+                    {uploading
+                      ? `กำลังอัปโหลด ${overallPct}%...`
+                      : `อัปโหลดและบันทึกทั้งหมด (${stagedItems.length} รูป)`}
+                  </span>
                 </button>
               </div>
             </div>
+
+            {uploading && (
+              <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[#C81E1E] transition-all duration-150"
+                  style={{ width: `${overallPct}%` }}
+                />
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {stagedItems.map((s) => (
+                <div
+                  key={s.localId}
+                  className="bg-white border border-slate-200 rounded-xl p-3.5 flex gap-3.5 items-start"
+                >
+                  <div className="w-24 shrink-0 space-y-1.5">
+                    <img
+                      src={s.previewUrl}
+                      alt={s.title}
+                      className="w-24 h-24 object-cover rounded-lg border border-slate-200"
+                    />
+                    <p className="text-[11px] text-slate-500 tabular-nums text-center">
+                      {formatFileSize(s.file.size)}
+                    </p>
+                    {uploading && (
+                      <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                        <div className="h-full bg-emerald-600" style={{ width: `${s.progress}%` }} />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <input
+                      type="text"
+                      value={s.title}
+                      disabled={uploading}
+                      onChange={(e) =>
+                        setStagedItems((prev) =>
+                          prev.map((x) => (x.localId === s.localId ? { ...x, title: e.target.value } : x))
+                        )
+                      }
+                      placeholder="ชื่อรูปภาพ"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-semibold"
+                    />
+                    <input
+                      type="text"
+                      value={s.description}
+                      disabled={uploading}
+                      onChange={(e) =>
+                        setStagedItems((prev) =>
+                          prev.map((x) =>
+                            x.localId === s.localId ? { ...x, description: e.target.value } : x
+                          )
+                        )
+                      }
+                      placeholder="คำอธิบายภาพ (ไม่บังคับ)"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={s.category}
+                        disabled={uploading}
+                        onChange={(e) =>
+                          setStagedItems((prev) =>
+                            prev.map((x) =>
+                              x.localId === s.localId
+                                ? { ...x, category: e.target.value as GalleryCategory }
+                                : x
+                            )
+                          )
+                        }
+                        className="px-2 py-1 border border-slate-300 rounded text-xs bg-white"
+                      >
+                        {GAL_CATEGORIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="date"
+                        value={s.eventDate}
+                        disabled={uploading}
+                        onChange={(e) =>
+                          setStagedItems((prev) =>
+                            prev.map((x) =>
+                              x.localId === s.localId ? { ...x, eventDate: e.target.value } : x
+                            )
+                          )
+                        }
+                        className="px-2 py-1 border border-slate-300 rounded text-xs"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                      <div className="flex items-center gap-3">
+                        {s.albumId && (
+                          <label className="inline-flex items-center gap-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={s.isCover}
+                              disabled={uploading}
+                              onChange={(e) =>
+                                setStagedItems((prev) =>
+                                  prev.map((x) =>
+                                    x.localId === s.localId ? { ...x, isCover: e.target.checked } : x
+                                  )
+                                )
+                              }
+                            />
+                            <span>ปกอัลบั้ม</span>
+                          </label>
+                        )}
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={s.allowDownload}
+                            disabled={uploading}
+                            onChange={(e) =>
+                              setStagedItems((prev) =>
+                                prev.map((x) =>
+                                  x.localId === s.localId
+                                    ? { ...x, allowDownload: e.target.checked }
+                                    : x
+                                )
+                              )
+                            }
+                          />
+                          <span>ดาวน์โหลดได้</span>
+                        </label>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={uploading}
+                        onClick={() => removeStagedItem(s.localId)}
+                        className="text-red-600 hover:underline cursor-pointer"
+                      >
+                        นำออก
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
-        ))}
+        )}
       </div>
 
+      {/* Filter & Existing Gallery Grid */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-4">
+        <p className="text-sm font-bold text-[#0B1F3A]">
+          รูปภาพทั้งหมด ({filteredGallery.length} จาก {state.gallery.length} ภาพ)
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <select
+            value={filterAlbumId}
+            onChange={(e) => setFilterAlbumId(e.target.value)}
+            className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+          >
+            <option value="ทั้งหมด">ทุกอัลบั้ม</option>
+            {state.photoAlbums.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.title}
+              </option>
+            ))}
+          </select>
+          <select
+            value={filterCat}
+            onChange={(e) => setFilterCat(e.target.value as 'ทั้งหมด' | GalleryCategory)}
+            className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+          >
+            <option value="ทั้งหมด">ทุกหมวดหมู่</option>
+            {GAL_CATEGORIES.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
+        {filteredGallery.map((g) => {
+          const alb = g.albumId ? state.photoAlbums.find((a) => a.id === g.albumId) : null;
+          return (
+            <div key={g.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+              <div className="relative">
+                <ImageWithFallback
+                  src={g.thumbnailUrl || g.imageUrl}
+                  alt={g.title}
+                  className="w-full h-44 object-cover"
+                />
+                {g.isCover && (
+                  <span className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 bg-[#0B1F3A]/90 text-white text-[11px] font-semibold rounded">
+                    <Star className="w-3 h-3 text-amber-400" />
+                    <span>ปกอัลบั้ม</span>
+                  </span>
+                )}
+              </div>
+              <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+                <div>
+                  <p className="text-xs font-semibold text-[#C81E1E]">
+                    {g.category}
+                    {alb ? ` · ${alb.title}` : ''}
+                  </p>
+                  <p className="text-sm font-semibold text-slate-900 line-clamp-2 mt-0.5">{g.title}</p>
+                  <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                    {formatThaiDate(g.eventDate || g.uploadedAt)}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-slate-100">
+                  {alb && !g.isCover ? (
+                    <button
+                      type="button"
+                      onClick={() => handleSetAlbumCover(g)}
+                      className="inline-flex items-center gap-1 px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold rounded cursor-pointer"
+                      title="ตั้งเป็นภาพปกอัลบั้ม"
+                    >
+                      <Star className="w-3 h-3" />
+                      <span>ตั้งปก</span>
+                    </button>
+                  ) : (
+                    <span className="text-[11px] text-slate-400">
+                      {g.allowDownload === false ? 'ห้ามโหลด' : 'โหลดได้'}
+                    </span>
+                  )}
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditing(g);
+                        setEditTitle(g.title);
+                        setEditCat(g.category);
+                        setEditDesc(g.description || '');
+                        setEditDate(g.eventDate || g.uploadedAt);
+                        setEditAlbumId(g.albumId || '');
+                        setEditAllowDownload(g.allowDownload ?? true);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-xs font-semibold rounded cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>แก้ไข</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(g)}
+                      className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Edit Photo Modal */}
       <Modal open={Boolean(editing)} onClose={() => setEditing(null)} title="แก้ไขข้อมูลรูปภาพ">
         <form onSubmit={saveEdit} className="space-y-4">
           {errMsg && (
@@ -1700,7 +2532,7 @@ export const AdminGalleryView: React.FC<{
             </div>
           )}
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">คำบรรยายภาพ</label>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">ชื่อรูปภาพ *</label>
             <input
               type="text"
               required
@@ -1710,19 +2542,62 @@ export const AdminGalleryView: React.FC<{
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">หมวดหมู่</label>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">คำอธิบายภาพ</label>
+            <textarea
+              rows={2}
+              value={editDesc}
+              onChange={(e) => setEditDesc(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">หมวดหมู่</label>
+              <select
+                value={editCat}
+                onChange={(e) => setEditCat(e.target.value as GalleryCategory)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+              >
+                {GAL_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">วันที่กิจกรรม</label>
+              <input
+                type="date"
+                value={editDate}
+                onChange={(e) => setEditDate(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">อัลบั้มรูปภาพ</label>
             <select
-              value={editCat}
-              onChange={(e) => setEditCat(e.target.value as GalleryCategory)}
+              value={editAlbumId}
+              onChange={(e) => setEditAlbumId(e.target.value)}
               className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
             >
-              {GAL_CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
+              <option value="">ไม่ระบุอัลบั้ม</option>
+              {state.photoAlbums.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.title}
                 </option>
               ))}
             </select>
           </div>
+          <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              checked={editAllowDownload}
+              onChange={(e) => setEditAllowDownload(e.target.checked)}
+            />
+            <span>อนุญาตให้ผู้เข้าชมดาวน์โหลดภาพนี้</span>
+          </label>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
             <button
               type="button"
@@ -1741,6 +2616,91 @@ export const AdminGalleryView: React.FC<{
           </div>
         </form>
       </Modal>
+
+      {/* Create / Edit Album Modal */}
+      <Modal
+        open={albumModalOpen}
+        onClose={() => setAlbumModalOpen(false)}
+        title={editingAlbum ? 'แก้ไขอัลบั้มรูปภาพ' : 'สร้างอัลบั้มรูปภาพใหม่'}
+      >
+        <form onSubmit={handleSaveAlbum} className="space-y-4">
+          {errMsg && (
+            <div className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+              {errMsg}
+            </div>
+          )}
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">ชื่ออัลบั้ม *</label>
+            <input
+              type="text"
+              required
+              value={albumForm.title}
+              onChange={(e) => setAlbumForm({ ...albumForm, title: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">หมวดหมู่</label>
+              <select
+                value={albumForm.category}
+                onChange={(e) =>
+                  setAlbumForm({ ...albumForm, category: e.target.value as GalleryCategory })
+                }
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+              >
+                {GAL_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">วันที่กิจกรรม</label>
+              <input
+                type="date"
+                value={albumForm.eventDate}
+                onChange={(e) => setAlbumForm({ ...albumForm, eventDate: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">คำอธิบายอัลบั้ม</label>
+            <textarea
+              rows={3}
+              value={albumForm.description}
+              onChange={(e) => setAlbumForm({ ...albumForm, description: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+            />
+          </div>
+          <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              checked={albumForm.allowDownload}
+              onChange={(e) => setAlbumForm({ ...albumForm, allowDownload: e.target.checked })}
+            />
+            <span>อนุญาตให้ผู้เข้าชมดาวน์โหลดภาพในอัลบั้มนี้</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={() => setAlbumModalOpen(false)}
+              className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-5 py-2 bg-[#0B1F3A] disabled:opacity-50 text-white text-sm font-semibold rounded-lg cursor-pointer"
+            >
+              {saving ? 'กำลังบันทึก...' : 'บันทึกอัลบั้ม'}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };
@@ -1750,8 +2710,9 @@ export const AdminGalleryView: React.FC<{
  * ========================================================= */
 export const AdminVolunteersView: React.FC<{
   state: AdminAppState;
+  actor: ActiveAdminContext;
   onRefresh: () => Promise<void>;
-}> = ({ state, onRefresh }) => {
+}> = ({ state, actor, onRefresh }) => {
   const [editing, setEditing] = useState<VolunteerApplication | null>(null);
   const [note, setNote] = useState('');
   const [status, setStatus] = useState<'pending' | 'approved' | 'rejected'>('pending');
@@ -1764,14 +2725,11 @@ export const AdminVolunteersView: React.FC<{
     setSaving(true);
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/volunteers/${editing.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ status, adminNote: note }),
-      });
+      await updateVolunteerTx(actor, editing, { status, adminNote: note });
       setEditing(null);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -1780,10 +2738,10 @@ export const AdminVolunteersView: React.FC<{
   const handleDelete = async (id: string) => {
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/volunteers/${id}`, { method: 'DELETE' });
+      await deleteVolunteerTx(actor, id);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     }
   };
 
@@ -1943,8 +2901,9 @@ export const AdminVolunteersView: React.FC<{
 
 export const AdminContactsView: React.FC<{
   state: AdminAppState;
+  actor: ActiveAdminContext;
   onRefresh: () => Promise<void>;
-}> = ({ state, onRefresh }) => {
+}> = ({ state, actor, onRefresh }) => {
   const [editing, setEditing] = useState<ContactMessage | null>(null);
   const [status, setStatus] = useState<'new' | 'in_progress' | 'resolved'>('new');
   const [note, setNote] = useState('');
@@ -1957,14 +2916,11 @@ export const AdminContactsView: React.FC<{
     setSaving(true);
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/contacts/${editing.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ status, adminNote: note }),
-      });
+      await updateContactTx(actor, editing, { status, adminNote: note });
       setEditing(null);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -1973,10 +2929,10 @@ export const AdminContactsView: React.FC<{
   const handleDelete = async (id: string) => {
     setErrMsg('');
     try {
-      await apiRequest(`/api/admin/contacts/${id}`, { method: 'DELETE' });
+      await deleteContactTx(actor, id);
       await onRefresh();
     } catch (err) {
-      setErrMsg((err as Error).message);
+      setErrMsg(extractErrorMessage(err));
     }
   };
 

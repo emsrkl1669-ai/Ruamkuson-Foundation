@@ -23,12 +23,16 @@ import type {
   AdminSectionId,
 } from '../types';
 import {
-  apiRequest,
   uploadPublicFile,
   formatCurrency,
   formatThaiDate,
   isSafeUrl,
 } from '../lib/api';
+import {
+  submitPublicDonation,
+  submitPublicVolunteer,
+  submitPublicContact,
+} from '../lib/firestoreService';
 import { PageHeader, ImageWithFallback, ReceiptModal } from './SharedUI';
 
 interface ActionPagesProps {
@@ -102,16 +106,13 @@ export const DonationsPage: React.FC<ActionPagesProps> = ({
     setSubmitting(true);
     setFeedback(null);
     try {
-      await apiRequest('/api/public/donations', {
-        method: 'POST',
-        body: JSON.stringify({
-          donorName,
-          amount: Number(amount),
-          purpose,
-          channel,
-          slipUrl,
-          note,
-        }),
+      await submitPublicDonation({
+        donorName,
+        amount: Number(amount),
+        purpose,
+        channel,
+        slipUrl,
+        note,
       });
       setDonorName('');
       setAmount('');
@@ -476,18 +477,15 @@ export const VolunteerPage: React.FC<ActionPagesProps> = ({
     setSubmitting(true);
     setFeedback(null);
     try {
-      await apiRequest('/api/public/volunteers', {
-        method: 'POST',
-        body: JSON.stringify({
-          fullName,
-          nationalId,
-          birthDate,
-          address,
-          phone,
-          email,
-          skills,
-          documentUrl,
-        }),
+      await submitPublicVolunteer({
+        fullName,
+        nationalId,
+        birthDate,
+        address,
+        phone,
+        email,
+        skills,
+        documentUrl,
       });
       setFullName('');
       setNationalId('');
@@ -701,17 +699,14 @@ export const ContactPage: React.FC<ActionPagesProps> = ({
     setSubmitting(true);
     setFeedback(null);
     try {
-      await apiRequest('/api/public/contacts', {
-        method: 'POST',
-        body: JSON.stringify({
-          type: formType,
-          name,
-          phone,
-          email,
-          subject,
-          location,
-          details,
-        }),
+      await submitPublicContact({
+        type: formType,
+        name,
+        phone,
+        email,
+        subject,
+        location,
+        details,
       });
       handleReset();
       setFeedback({

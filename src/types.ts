@@ -137,6 +137,14 @@ export interface RescuePersonnel {
   sortOrder: number;
 }
 
+export type MediaType = 'image' | 'video' | 'document';
+
+export type MediaCategory =
+  | GalleryCategory
+  | 'ข่าวประชาสัมพันธ์'
+  | 'วิดีโอภารกิจ'
+  | 'เอกสารทั่วไป';
+
 export interface NewsItem {
   id: string;
   title: string;
@@ -145,6 +153,9 @@ export interface NewsItem {
   coverImageUrl: string;
   galleryUrls: string[];
   pdfUrl: string;
+  videoUrl?: string;
+  videoType?: 'upload' | 'youtube' | 'facebook' | '';
+  isPinned?: boolean;
   publishedAt: string;
   isPublished: boolean;
   isApproved: boolean;
@@ -157,10 +168,12 @@ export interface ActivityItem {
   description: string;
   category: ActivityCategory;
   eventDate: string;
+  eventTime?: string;
   location: string;
   participantCount: number;
   mapUrl: string;
   galleryUrls: string[];
+  videoUrls?: string[];
 }
 
 export interface AnnualEvent {
@@ -188,12 +201,54 @@ export interface DonationRecord {
   note: string;
 }
 
+export interface PhotoAlbum {
+  id: string;
+  title: string;
+  description: string;
+  category: GalleryCategory;
+  eventDate: string;
+  coverImageUrl: string;
+  allowDownload: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
 export interface GalleryItem {
   id: string;
   title: string;
   category: GalleryCategory;
   imageUrl: string;
+  thumbnailUrl?: string;
+  albumId?: string;
+  description?: string;
+  eventDate?: string;
+  allowDownload?: boolean;
+  fileSize?: number;
+  mediaFileId?: string;
+  isCover?: boolean;
   uploadedAt: string;
+}
+
+export interface MediaFile {
+  id: string;
+  title: string;
+  fileName: string;
+  mediaType: MediaType;
+  mimeType: string;
+  fileSize: number;
+  url: string;
+  thumbnailUrl: string;
+  category: string;
+  albumId: string;
+  description: string;
+  eventDate: string;
+  resolution: string;
+  durationSec: number;
+  viewCount: number;
+  allowDownload: boolean;
+  uploadedBy: string;
+  uploadedAt: string;
+  sourceKind: 'upload' | 'youtube' | 'facebook' | 'external';
 }
 
 export interface VolunteerApplication {
@@ -232,6 +287,7 @@ export interface MonthlyStat {
   emsCases: number;
   rescueCases: number;
   reliefCases: number;
+  sortOrder?: number;
 }
 
 export interface AdminUserPublic {
@@ -247,10 +303,50 @@ export interface AdminUserPublic {
 export interface AuditLogEntry {
   id: string;
   actor: string;
+  actorUid?: string;
   role: string;
   action: string;
   target: string;
   timestamp: string;
+}
+
+export interface BackupPayload {
+  settings: SiteSettings;
+  executives: Executive[];
+  staff: StaffMember[];
+  rescuePersonnel: RescuePersonnel[];
+  news: NewsItem[];
+  activities: ActivityItem[];
+  annualEvents: AnnualEvent[];
+  donations: DonationRecord[];
+  gallery: GalleryItem[];
+  photoAlbums?: PhotoAlbum[];
+  mediaFiles?: MediaFile[];
+  volunteers: VolunteerApplication[];
+  contacts: ContactMessage[];
+  monthlyStats: MonthlyStat[];
+  adminUsers: AdminUserPublic[];
+  visitorCount: number;
+}
+
+export interface BackupSnapshotEntry {
+  id: string;
+  type: 'daily_auto' | 'manual';
+  backupDate: string;
+  createdBy: string;
+  createdAt: string;
+  recordCount: number;
+  payload: BackupPayload;
+}
+
+export interface ErrorLogEntry {
+  id: string;
+  source: string;
+  operation: string;
+  path: string;
+  message: string;
+  actor: string;
+  createdAt: string;
 }
 
 export interface PublicAppState {
@@ -263,6 +359,8 @@ export interface PublicAppState {
   annualEvents: AnnualEvent[];
   donations: DonationRecord[];
   gallery: GalleryItem[];
+  photoAlbums: PhotoAlbum[];
+  mediaFiles: MediaFile[];
   monthlyStats: MonthlyStat[];
   visitorCount: number;
   lastUpdatedAt: string;
@@ -273,6 +371,8 @@ export interface AdminAppState extends PublicAppState {
   contacts: ContactMessage[];
   adminUsers: AdminUserPublic[];
   auditLogs: AuditLogEntry[];
+  backups: BackupSnapshotEntry[];
+  errorLogs: ErrorLogEntry[];
 }
 
 export type PublicPageId =
@@ -287,6 +387,7 @@ export type PublicPageId =
   | 'annual-events'
   | 'donations'
   | 'gallery'
+  | 'videos'
   | 'volunteer'
   | 'contact';
 
@@ -301,6 +402,8 @@ export type AdminSectionId =
   | 'annual-events'
   | 'donations'
   | 'gallery'
+  | 'videos'
+  | 'media-library'
   | 'volunteers'
   | 'contacts'
   | 'users'

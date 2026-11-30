@@ -3,7 +3,6 @@ import {
   PhoneCall,
   HeartHandshake,
   ArrowRight,
-  Calendar,
   MapPin,
   Users,
   Ambulance,
@@ -11,6 +10,8 @@ import {
   Edit3,
   Newspaper,
   UserPlus,
+  Pin,
+  Film,
 } from 'lucide-react';
 import type { PublicAppState, PublicPageId, AdminSectionId } from '../types';
 import { formatCurrency, formatThaiDate } from '../lib/api';
@@ -37,7 +38,12 @@ export const PublicHome: React.FC<PublicHomeProps> = ({
   const goal = Math.max(1, settings.donationGoal || 2000000);
   const progressPct = Math.min(100, Math.round((verifiedTotal / goal) * 100));
 
-  const latestNews = news.slice(0, 3);
+  const latestNews = [...news]
+    .sort((a, b) => {
+      if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
+      return b.publishedAt.localeCompare(a.publishedAt);
+    })
+    .slice(0, 3);
   const featuredActivities = activities.slice(0, 4);
 
   const go = (page: PublicPageId) => {
@@ -152,9 +158,16 @@ export const PublicHome: React.FC<PublicHomeProps> = ({
                       onClick={() => go('news')}
                       className="w-full text-left group block border-b border-slate-800 last:border-0 pb-3 last:pb-0 cursor-pointer"
                     >
-                      <p className="text-xs text-slate-400 tabular-nums">
-                        {formatThaiDate(item.publishedAt)}
-                      </p>
+                      <div className="flex items-center gap-2 text-xs text-slate-400 tabular-nums">
+                        {item.isPinned && (
+                          <span className="inline-flex items-center gap-1 text-red-400 font-semibold">
+                            <Pin className="w-3 h-3" />
+                            <span>ปักหมุด</span>
+                          </span>
+                        )}
+                        {item.isPinned && <span aria-hidden="true">·</span>}
+                        <span>{formatThaiDate(item.publishedAt)}</span>
+                      </div>
                       <p className="text-sm font-semibold text-white group-hover:text-red-300 transition-colors line-clamp-2 mt-0.5">
                         {item.title}
                       </p>
@@ -467,16 +480,16 @@ export const PublicHome: React.FC<PublicHomeProps> = ({
 
           <button
             type="button"
-            onClick={() => go('annual-events')}
+            onClick={() => go('videos')}
             className="text-left p-6 bg-white border border-slate-200 rounded-xl hover:border-[#0B1F3A] transition-colors cursor-pointer space-y-3"
           >
-            <Calendar className="w-6 h-6 text-[#0B1F3A]" />
-            <h3 className="text-lg font-bold text-slate-900">ปฏิทินงานประจำปีและคลังภาพ</h3>
+            <Film className="w-6 h-6 text-[#0B1F3A]" />
+            <h3 className="text-lg font-bold text-slate-900">คลังวิดีโอและสื่อมัลติมีเดีย</h3>
             <p className="text-sm text-slate-600 leading-relaxed">
-              ติดตามกำหนดการกิจกรรมประจำปี งานอบรมกู้ชีพ งานทำบุญประจำปี และคลังภาพภารกิจ
+              รับชมวิดีโอภารกิจกู้ชีพ-กู้ภัย การซ้อมแผน และคลิปกิจกรรมสาธารณกุศลความคมชัดสูง
             </p>
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#C81E1E]">
-              <span>เปิดปฏิทินกิจกรรม</span>
+              <span>เปิดดูคลังวิดีโอ</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </span>
           </button>

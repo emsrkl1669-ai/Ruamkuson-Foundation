@@ -1,36 +1,5 @@
-import type {
-  PublicAppState,
-  AdminAppState,
-  AdminRole,
-  StaffMember,
-} from '../types';
-
-let authToken: string | null = null;
-let onUnauthorized: (() => void) | null = null;
-
-export function setAuthToken(token: string | null): void {
-  authToken = token;
-}
-
-export function getAuthToken(): string | null {
-  return authToken;
-}
-
-export function setUnauthorizedHandler(handler: (() => void) | null): void {
-  onUnauthorized = handler;
-}
-
-export interface AuthStatusResponse {
-  needsSetup: boolean;
-  hasEnvPasscode: boolean;
-  authenticated: boolean;
-  user: {
-    id: string;
-    username: string;
-    fullName: string;
-    role: AdminRole;
-  } | null;
-}
+import { auth } from './firebase';
+import type { StaffMember } from '../types';
 
 export class ApiError extends Error {
   status: number;
@@ -40,21 +9,49 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiRequest<T>(
-  url: string,
-  options: RequestInit = {}
-): Promise<T> {
-  const headers = new Headers(options.headers || {});
-  if (authToken && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${authToken}`);
+export interface UploadedFileResult {
+  url: string;
+  filename: string;
+  mimeType?: string;
+  size?: number;
+}
+
+export function extractErrorMessage(
+  err: unknown,
+  fallback = 'เกิดข้อผิดพลาดในการบันทึกข้อมูล'
+): string {
+  if (!(err instanceof Error)) return String(err || fallback);
+  try {
+    const parsed = JSON.parse(err.message);
+    if (parsed && typeof parsed.error === 'string') {
+      return parsed.error;
+    }
+  } catch {
+    // plain Error message
   }
-  if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
+  return err.message || fallback;
+}
+
+async function uploadFormData<T>(
+  url: string,
+  formData: FormData,
+  requireAdminToken: boolean
+): Promise<T> {
+  const headers = new Headers();
+  if (requireAdminToken) {
+    const user = auth.currentUser;
+    if (!user) {
+      throw new ApiError('กรุณาเข้าสู่ระบบผู้ดูแลระบบก่อนอัปโหลดไฟล์', 401);
+    }
+    const token = await user.getIdToken();
+    headers.set('Authorization', `Bearer ${token}`);
   }
 
   const res = await fetch(url, {
-    ...options,
+    method: 'POST',
     headers,
+    body: formData,
+    cache: 'no-store',
   });
 
   if (!res.ok) {
@@ -65,57 +62,306 @@ export async function apiRequest<T>(
     } catch {
       // ignore json parse failure
     }
-    if (res.status === 401 && !url.startsWith('/api/auth/')) {
-      authToken = null;
-      onUnauthorized?.();
-    }
     throw new ApiError(msg, res.status);
   }
 
   return res.json() as Promise<T>;
 }
 
-export async function uploadAdminFile(file: File): Promise<{ url: string; filename: string }> {
+export async function uploadAdminFile(file: File): Promise<UploadedFileResult> {
   const fd = new FormData();
   fd.append('file', file);
-  return apiRequest<{ url: string; filename: string }>('/api/upload', {
-    method: 'POST',
-    body: fd,
+  return uploadFormData<UploadedFileResult>('/api/upload', fd, true);
+}
+
+export async function uploadAdminFileWithProgress(
+  file: File,
+  onProgress?: (pct: number) => void
+): Promise<UploadedFileResult> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new ApiError('กรุณาเข้าสู่ระบบผู้ดูแลระบบก่อนอัปโหลดไฟล์', 401);
+  }
+  const token = await user.getIdToken();
+
+  return new Promise<UploadedFileResult>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/upload', true);
+    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && onProgress) {
+        const pct = Math.min(100, Math.max(0, Math.round((ev.loaded / ev.total) * 100)));
+        onProgress(pct);
+      }
+    };
+
+    xhr.onload = () => {
+      try {
+        const parsed = JSON.parse(xhr.responseText || '{}');
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress?.(100);
+          resolve(parsed as UploadedFileResult);
+        } else {
+          reject(new ApiError(parsed?.error || `อัปโหลดไม่สำเร็จ (${xhr.status})`, xhr.status));
+        }
+      } catch {
+        reject(new ApiError(`อัปโหลดไม่สำเร็จ (${xhr.status})`, xhr.status));
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new ApiError('เกิดข้อผิดพลาดในการเชื่อมต่อระหว่างอัปโหลดไฟล์', 0));
+    };
+
+    const fd = new FormData();
+    fd.append('file', file);
+    xhr.send(fd);
   });
 }
 
 export async function uploadAdminMultipleFiles(
   files: File[]
-): Promise<{ files: { url: string; filename: string }[] }> {
+): Promise<{ files: UploadedFileResult[] }> {
   const fd = new FormData();
   for (const f of files) {
     fd.append('files', f);
   }
-  return apiRequest<{ files: { url: string; filename: string }[] }>('/api/upload-multiple', {
-    method: 'POST',
-    body: fd,
-  });
+  return uploadFormData<{ files: UploadedFileResult[] }>('/api/upload-multiple', fd, true);
 }
 
 export async function uploadPublicFile(
   endpoint: '/api/public/upload-slip' | '/api/public/upload-doc',
   file: File
-): Promise<{ url: string; filename: string }> {
+): Promise<UploadedFileResult> {
   const fd = new FormData();
   fd.append('file', file);
-  return apiRequest<{ url: string; filename: string }>(endpoint, {
-    method: 'POST',
-    body: fd,
-  });
+  return uploadFormData<UploadedFileResult>(endpoint, fd, false);
 }
 
-export async function fetchPublicState(countVisit = false): Promise<PublicAppState> {
-  const q = countVisit ? '?countVisit=1' : '';
-  return apiRequest<PublicAppState>(`/api/public/state${q}`);
+export async function deleteServerMediaFile(url: string): Promise<void> {
+  if (!url || !url.startsWith('/uploads/')) return;
+  const user = auth.currentUser;
+  if (!user) return;
+  try {
+    const token = await user.getIdToken();
+    await fetch('/api/media/file', {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ url }),
+      cache: 'no-store',
+    });
+  } catch {
+    // Non-blocking physical file cleanup
+  }
 }
 
-export async function fetchAdminState(): Promise<AdminAppState> {
-  return apiRequest<AdminAppState>('/api/admin/state');
+export async function generateImageThumbnailFile(
+  file: File,
+  maxDim = 480
+): Promise<{ thumbFile: File; resolution: string } | null> {
+  if (!file.type.startsWith('image/')) return null;
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('load failed'));
+      el.src = objectUrl;
+    });
+
+    const w = img.naturalWidth || 0;
+    const h = img.naturalHeight || 0;
+    const resolution = w && h ? `${w}x${h}` : '';
+    const scale = Math.min(1, maxDim / Math.max(w || 1, h || 1));
+    const tw = Math.max(1, Math.round((w || maxDim) * scale));
+    const th = Math.max(1, Math.round((h || maxDim) * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = tw;
+    canvas.height = th;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, tw, th);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.82)
+    );
+    if (!blob) return null;
+
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'thumb';
+    const thumbFile = new File([blob], `thumb-${baseName}.jpg`, { type: 'image/jpeg' });
+    return { thumbFile, resolution };
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export function formatResolutionLabel(width: number, height: number): string {
+  if (!width || !height) return '';
+  if (width >= 3840 || height >= 2160) return `${width}x${height} (4K UHD)`;
+  if (width >= 1920 || height >= 1080) return `${width}x${height} (Full HD)`;
+  if (width >= 1280 || height >= 720) return `${width}x${height} (HD)`;
+  return `${width}x${height}`;
+}
+
+export async function generateVideoThumbnailAndMeta(file: File): Promise<{
+  thumbFile: File | null;
+  resolution: string;
+  durationSec: number;
+}> {
+  const objectUrl = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.preload = 'metadata';
+  video.muted = true;
+  video.playsInline = true;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timeout')), 7000);
+      video.onloadedmetadata = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('video decode unsupported'));
+      };
+      video.src = objectUrl;
+    });
+
+    const durationSec = Number.isFinite(video.duration) ? Math.round(video.duration) : 0;
+    const resolution = formatResolutionLabel(video.videoWidth, video.videoHeight);
+
+    const seekTarget = durationSec > 2 ? 1.2 : Math.max(0.1, (video.duration || 0) * 0.25);
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => resolve(), 3000);
+      video.onseeked = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      try {
+        video.currentTime = seekTarget;
+      } catch {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+
+    let thumbFile: File | null = null;
+    if (video.videoWidth > 0 && video.videoHeight > 0) {
+      const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.84)
+        );
+        if (blob) {
+          const baseName = file.name.replace(/\.[^.]+$/, '') || 'video-poster';
+          thumbFile = new File([blob], `poster-${baseName}.jpg`, { type: 'image/jpeg' });
+        }
+      }
+    }
+
+    return { thumbFile, resolution, durationSec };
+  } catch {
+    return { thumbFile: null, resolution: '', durationSec: 0 };
+  } finally {
+    video.removeAttribute('src');
+    video.load();
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export function parseVideoEmbed(rawUrl: string): {
+  kind: 'upload' | 'youtube' | 'facebook' | 'external';
+  embedUrl: string;
+} {
+  const url = (rawUrl || '').trim();
+  if (!url) return { kind: 'upload', embedUrl: '' };
+  if (url.startsWith('/uploads/') || url.startsWith('/assets/')) {
+    return { kind: 'upload', embedUrl: url };
+  }
+
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+
+    // YouTube variants
+    if (host.includes('youtube.com') || host === 'youtu.be') {
+      let videoId = '';
+      if (host === 'youtu.be') {
+        videoId = u.pathname.replace(/^\//, '').split('/')[0] || '';
+      } else if (u.pathname.startsWith('/embed/')) {
+        videoId = u.pathname.split('/')[2] || '';
+      } else if (u.pathname.startsWith('/shorts/')) {
+        videoId = u.pathname.split('/')[2] || '';
+      } else {
+        videoId = u.searchParams.get('v') || '';
+      }
+      if (videoId && /^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) {
+        return {
+          kind: 'youtube',
+          embedUrl: `https://www.youtube.com/embed/${videoId}?rel=0`,
+        };
+      }
+    }
+
+    // Facebook Video / Reel / Plugins
+    if (host.includes('facebook.com') || host === 'fb.watch') {
+      if (u.pathname.includes('/plugins/video.php')) {
+        return { kind: 'facebook', embedUrl: url };
+      }
+      return {
+        kind: 'facebook',
+        embedUrl: `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(
+          url
+        )}&show_text=false&width=800`,
+      };
+    }
+
+    if (/\.(mp4|mov|avi|webm)(\?.*)?$/i.test(u.pathname)) {
+      return { kind: 'upload', embedUrl: url };
+    }
+    return { kind: 'external', embedUrl: url };
+  } catch {
+    return { kind: 'upload', embedUrl: '' };
+  }
+}
+
+export function buildDownloadUrl(url: string, filename?: string): string {
+  if (!isSafeUrl(url)) return '#';
+  if (url.startsWith('/uploads/')) {
+    const cleanName = filename ? `&name=${encodeURIComponent(filename)}` : '';
+    return `${url}?download=1${cleanName}`;
+  }
+  return url;
+}
+
+export function formatFileSize(bytes?: number): string {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return '-';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function formatDuration(sec?: number): string {
+  const total = Math.max(0, Math.round(Number(sec) || 0));
+  if (total === 0) return '';
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 export function formatCurrency(amount: number): string {
@@ -202,5 +448,4 @@ export const POSITION_PRESETS = [
   'เจ้าหน้าที่ห้องวิทยุ',
   'เจ้าหน้าที่ขับรถบริการ',
   'แม่บ้าน',
-  'เจ้าหน้าที่รักษาความปลอดภัย',
 ];

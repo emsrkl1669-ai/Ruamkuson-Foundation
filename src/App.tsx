@@ -1,19 +1,27 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import type {
   PublicAppState,
   AdminAppState,
   PublicPageId,
   AdminSectionId,
 } from './types';
+import { auth, googleAuthProvider } from './lib/firebase';
+import { extractErrorMessage } from './lib/api';
 import {
-  apiRequest,
-  fetchPublicState,
-  fetchAdminState,
-  setAuthToken,
-  getAuthToken,
-  setUnauthorizedHandler,
-  type AuthStatusResponse,
-} from './lib/api';
+  type ActiveAdminContext,
+  type AdminPrivateSlices,
+  getInitialPublicFallback,
+  subscribePublicCollections,
+  subscribeAdminCollections,
+  refreshPublicFromServer,
+  refreshAdminFromServer,
+  resolveAdminContext,
+  ensureFirestoreSeeded,
+  ensureDailyAutoBackup,
+  incrementVisitorCount,
+  logSystemError,
+} from './lib/firestoreService';
 import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 import { AdminFloatingBar } from './components/SharedUI';
@@ -30,6 +38,7 @@ import {
   AnnualEventsPage,
   GalleryPage,
 } from './components/CommunityPages';
+import { VideosPage } from './components/VideosPage';
 import {
   DonationsPage,
   VolunteerPage,
@@ -49,99 +58,251 @@ const PAGE_TO_ADMIN_SECTION: Record<PublicPageId, { section: AdminSectionId; lab
   'annual-events': { section: 'annual-events', label: 'งานประจำปี' },
   donations: { section: 'donations', label: 'รับบริจาค' },
   gallery: { section: 'gallery', label: 'คลังภาพ' },
+  videos: { section: 'videos', label: 'คลังวิดีโอและสื่อมัลติมีเดีย' },
   volunteer: { section: 'volunteers', label: 'อาสาสมัคร' },
   contact: { section: 'contacts', label: 'ติดต่อ / แจ้งเหตุ' },
 };
 
-export default function App() {
-  const [publicState, setPublicState] = useState<PublicAppState | null>(null);
-  const [adminState, setAdminState] = useState<AdminAppState | null>(null);
-  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+interface ErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class ErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  ErrorBoundaryState
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return {
+      hasError: true,
+      message: extractErrorMessage(error, 'เกิดข้อผิดพลาดที่ไม่คาดคิดในระบบแสดงผล'),
+    };
+  }
+
+  componentDidCatch(error: Error) {
+    void logSystemError('ui', 'ErrorBoundary', window.location.pathname, error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen w-full flex items-center justify-center bg-slate-50 p-6">
+          <div className="max-w-md w-full bg-white border border-red-200 rounded-xl p-6 text-center space-y-4 shadow-sm">
+            <h1 className="text-lg font-bold text-[#C81E1E]">เกิดข้อผิดพลาดในการแสดงผล</h1>
+            <p className="text-sm text-slate-600">{this.state.message}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-5 py-2.5 bg-[#0B1F3A] text-white text-sm font-semibold rounded-lg cursor-pointer"
+            >
+              โหลดหน้าใหม่
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function AppContent() {
+  const [publicState, setPublicState] = useState<PublicAppState>(() => getInitialPublicFallback());
+  const [adminPrivate, setAdminPrivate] = useState<AdminPrivateSlices>({});
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [actor, setActor] = useState<ActiveAdminContext | null>(null);
+  const [authDeniedEmail, setAuthDeniedEmail] = useState<string | null>(null);
+  const [authActionBusy, setAuthActionBusy] = useState(false);
+  const [authErrorMsg, setAuthErrorMsg] = useState('');
 
   const [mode, setMode] = useState<'public' | 'admin'>('public');
   const [activePage, setActivePage] = useState<PublicPageId>('home');
   const [adminSection, setAdminSection] = useState<AdminSectionId>('dashboard');
-  const [sseConnected, setSseConnected] = useState(false);
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
+  const [cacheRefreshing, setCacheRefreshing] = useState(false);
 
-  const loadPublic = useCallback(async (countVisit = false) => {
-    const data = await fetchPublicState(countVisit);
-    setPublicState(data);
-  }, []);
+  const visitedRef = useRef(false);
+  const authSeqRef = useRef(0);
+  const autoBackupDayRef = useRef<string>('');
 
-  const loadAuthAndAdmin = useCallback(async () => {
-    const status = await apiRequest<AuthStatusResponse>('/api/auth/status');
-    setAuthStatus(status);
-    if (status.authenticated && getAuthToken()) {
-      const adm = await fetchAdminState();
-      setAdminState(adm);
-    } else {
-      setAdminState(null);
-    }
-  }, []);
-
-  const refreshAll = useCallback(async () => {
-    await loadPublic(false);
-    if (getAuthToken()) {
-      try {
-        await loadAuthAndAdmin();
-      } catch {
-        setAuthToken(null);
-        setAdminState(null);
-      }
-    }
-  }, [loadPublic, loadAuthAndAdmin]);
-
-  // Initial load & unauthorized handler
+  // Public real-time Firestore subscription + initial server refresh + one-time visitor counter
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      setAdminState(null);
-      setAuthStatus((prev) => (prev ? { ...prev, authenticated: false, user: null } : null));
+    const unsubscribePublic = subscribePublicCollections({
+      onUpdate: (patch) => {
+        setPublicState((prev) => ({ ...prev, ...patch }));
+      },
+      onSyncStatus: (connected) => {
+        setRealtimeConnected(connected);
+      },
     });
-    let mounted = true;
-    (async () => {
-      try {
-        await Promise.all([loadPublic(true), loadAuthAndAdmin()]);
-      } catch (err) {
-        if (mounted) setError((err as Error).message || 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์กลางได้');
-      } finally {
-        if (mounted) setLoading(false);
-      }
-    })();
-    return () => {
-      mounted = false;
-      setUnauthorizedHandler(null);
-    };
-  }, [loadPublic, loadAuthAndAdmin]);
 
-  // Real-time Server-Sent Events (SSE) subscription
+    if (!visitedRef.current) {
+      visitedRef.current = true;
+      void incrementVisitorCount();
+    }
+
+    refreshPublicFromServer()
+      .then((fresh) => {
+        setPublicState(fresh);
+        setRealtimeConnected(true);
+      })
+      .catch(() => {
+        // Real-time listeners handle recovery and log errors internally
+      });
+
+    return () => {
+      unsubscribePublic();
+    };
+  }, []);
+
+  // Firebase Auth listener + central role lookup + idempotent initial seed
   useEffect(() => {
-    let es: EventSource | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
+      const seq = ++authSeqRef.current;
+      setFirebaseUser(user);
+      setAuthErrorMsg('');
 
-    const connect = () => {
-      es = new EventSource('/api/events');
-      es.addEventListener('connected', () => {
-        setSseConnected(true);
-      });
-      es.addEventListener('sync', () => {
-        refreshAll().catch(() => {});
-      });
-      es.onerror = () => {
-        setSseConnected(false);
-        es?.close();
-        reconnectTimer = setTimeout(connect, 3000);
-      };
-    };
+      if (!user) {
+        setActor(null);
+        setAdminPrivate({});
+        setAuthDeniedEmail(null);
+        setAuthLoading(false);
+        return;
+      }
 
-    connect();
+      setAuthLoading(true);
+      try {
+        const resolved = await resolveAdminContext(user);
+        if (seq !== authSeqRef.current) return;
+
+        if (!resolved) {
+          setActor(null);
+          setAdminPrivate({});
+          setAuthDeniedEmail(user.email || 'บัญชี Google นี้');
+        } else {
+          setAuthDeniedEmail(null);
+          setActor(resolved);
+          if (resolved.role === 'Super Admin') {
+            await ensureFirestoreSeeded(resolved);
+          }
+        }
+      } catch (err) {
+        if (seq !== authSeqRef.current) return;
+        setAuthErrorMsg(extractErrorMessage(err, 'ไม่สามารถตรวจสอบสิทธิ์จากฐานข้อมูลกลางได้'));
+      } finally {
+        if (seq === authSeqRef.current) {
+          setAuthLoading(false);
+        }
+      }
+    });
 
     return () => {
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      es?.close();
+      unsubscribeAuth();
     };
-  }, [refreshAll]);
+  }, []);
+
+  // Admin private collections real-time subscription + initial server sync
+  useEffect(() => {
+    if (!actor) {
+      setAdminPrivate({});
+      return;
+    }
+
+    const unsubscribeAdmin = subscribeAdminCollections(actor.role, (patch) => {
+      setAdminPrivate((prev) => ({ ...prev, ...patch }));
+    });
+
+    refreshAdminFromServer(actor.role)
+      .then((fresh) => {
+        setAdminPrivate((prev) => ({ ...prev, ...fresh }));
+      })
+      .catch(() => {
+        // Errors are recorded in error_logs
+      });
+
+    return () => {
+      unsubscribeAdmin();
+    };
+  }, [actor]);
+
+  // Compose combined AdminAppState when authenticated
+  const adminState: AdminAppState | null = actor
+    ? {
+        ...publicState,
+        news: adminPrivate.news ?? publicState.news,
+        donations: adminPrivate.donations ?? publicState.donations,
+        volunteers: adminPrivate.volunteers ?? [],
+        contacts: adminPrivate.contacts ?? [],
+        adminUsers: adminPrivate.adminUsers ?? [],
+        auditLogs: adminPrivate.auditLogs ?? [],
+        backups: adminPrivate.backups ?? [],
+        errorLogs: adminPrivate.errorLogs ?? [],
+      }
+    : null;
+
+  // Automatic Daily Cloud Backup once per day after full admin snapshots are ready
+  useEffect(() => {
+    if (!actor || !adminState) return;
+    if (actor.role !== 'Super Admin' && actor.role !== 'Admin') return;
+
+    const today = new Date().toISOString().slice(0, 10);
+    if (autoBackupDayRef.current === today) return;
+
+    const coreReady =
+      adminPrivate.news !== undefined &&
+      adminPrivate.donations !== undefined &&
+      adminPrivate.volunteers !== undefined &&
+      adminPrivate.contacts !== undefined &&
+      (actor.role !== 'Super Admin' || adminPrivate.adminUsers !== undefined);
+
+    if (!coreReady) return;
+
+    autoBackupDayRef.current = today;
+    void ensureDailyAutoBackup(actor, adminState);
+  }, [actor, adminState, adminPrivate]);
+
+  const handleCacheRefresh = useCallback(async () => {
+    setCacheRefreshing(true);
+    try {
+      const [freshPublic, freshAdmin] = await Promise.all([
+        refreshPublicFromServer(),
+        actor ? refreshAdminFromServer(actor.role) : Promise.resolve(null),
+      ]);
+      setPublicState(freshPublic);
+      if (freshAdmin) {
+        setAdminPrivate((prev) => ({ ...prev, ...freshAdmin }));
+      }
+      setRealtimeConnected(true);
+    } finally {
+      setCacheRefreshing(false);
+    }
+  }, [actor]);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setAuthActionBusy(true);
+    setAuthErrorMsg('');
+    try {
+      await signInWithPopup(auth, googleAuthProvider);
+    } catch (err) {
+      const msg = extractErrorMessage(err, 'ไม่สามารถเข้าสู่ระบบด้วย Google Account ได้');
+      setAuthErrorMsg(msg);
+    } finally {
+      setAuthActionBusy(false);
+    }
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    await signOut(auth);
+    setActor(null);
+    setAdminPrivate({});
+    setAuthDeniedEmail(null);
+    setMode('public');
+  }, []);
 
   const handleOpenAdminSection = (section: AdminSectionId) => {
     setAdminSection(section);
@@ -149,55 +310,25 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleLogout = () => {
-    setAuthToken(null);
-    setAdminState(null);
-    setAuthStatus((prev) => (prev ? { ...prev, authenticated: false, user: null } : null));
-    setMode('public');
-  };
-
-  if (loading) {
-    return (
-      <div className="min-h-screen w-full flex items-center justify-center bg-slate-50 text-[#0B1F3A]">
-        <div className="text-center space-y-3">
-          <div className="w-10 h-10 border-4 border-[#0B1F3A] border-t-[#C81E1E] rounded-full animate-spin mx-auto" />
-          <p className="text-sm font-semibold">กำลังโหลดข้อมูลมูลนิธิร่วมกุศลสมุทรปราการ...</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (error || !publicState) {
-    return (
-      <div className="min-h-screen w-full flex items-center justify-center bg-slate-50 p-6">
-        <div className="max-w-md w-full bg-white border border-red-200 rounded-xl p-6 text-center space-y-4">
-          <h1 className="text-lg font-bold text-[#C81E1E]">ไม่สามารถโหลดข้อมูลได้</h1>
-          <p className="text-sm text-slate-600">{error || 'กรุณาลองเชื่อมต่อใหม่อีกครั้ง'}</p>
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            className="px-5 py-2.5 bg-[#0B1F3A] text-white text-sm font-semibold rounded-lg cursor-pointer"
-          >
-            โหลดหน้าใหม่
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  const isAdminAuthenticated = Boolean(authStatus?.authenticated && adminState);
+  const isAdminAuthenticated = Boolean(actor && adminState);
 
   if (mode === 'admin') {
     return (
       <AdminPortal
-        authStatus={authStatus}
+        firebaseUser={firebaseUser}
+        authLoading={authLoading}
+        actor={actor}
+        authDeniedEmail={authDeniedEmail}
+        authActionBusy={authActionBusy}
+        authErrorMsg={authErrorMsg}
         adminState={adminState}
         activeSection={adminSection}
-        sseConnected={sseConnected}
+        realtimeConnected={realtimeConnected}
+        cacheRefreshing={cacheRefreshing}
         onChangeSection={setAdminSection}
-        onAuthSuccess={refreshAll}
+        onGoogleSignIn={handleGoogleSignIn}
         onLogout={handleLogout}
-        onRefreshAdmin={refreshAll}
+        onCacheRefresh={handleCacheRefresh}
         onBackToPublic={() => setMode('public')}
       />
     );
@@ -288,13 +419,21 @@ export default function App() {
             onOpenAdminSection={handleOpenAdminSection}
           />
         );
+      case 'videos':
+        return (
+          <VideosPage
+            state={publicState}
+            isAdminAuthenticated={isAdminAuthenticated}
+            onOpenAdminSection={handleOpenAdminSection}
+          />
+        );
       case 'donations':
         return (
           <DonationsPage
             state={publicState}
             isAdminAuthenticated={isAdminAuthenticated}
             onOpenAdminSection={handleOpenAdminSection}
-            onRefreshPublic={() => loadPublic(false)}
+            onRefreshPublic={handleCacheRefresh}
           />
         );
       case 'volunteer':
@@ -303,7 +442,7 @@ export default function App() {
             state={publicState}
             isAdminAuthenticated={isAdminAuthenticated}
             onOpenAdminSection={handleOpenAdminSection}
-            onRefreshPublic={() => loadPublic(false)}
+            onRefreshPublic={handleCacheRefresh}
           />
         );
       case 'contact':
@@ -312,7 +451,7 @@ export default function App() {
             state={publicState}
             isAdminAuthenticated={isAdminAuthenticated}
             onOpenAdminSection={handleOpenAdminSection}
-            onRefreshPublic={() => loadPublic(false)}
+            onRefreshPublic={handleCacheRefresh}
           />
         );
     }
@@ -345,5 +484,13 @@ export default function App() {
         onOpenDashboard={() => handleOpenAdminSection('dashboard')}
       />
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppContent />
+    </ErrorBoundary>
   );
 }
