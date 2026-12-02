@@ -1384,15 +1384,24 @@ export async function upsertPhotoAlbumTx(
         : editing?.coverImageUrl || '',
     allowDownload:
       typeof input.allowDownload === 'boolean' ? input.allowDownload : editing?.allowDownload ?? true,
-    createdBy: editing?.createdBy || actor.fullName || actor.email,
-    createdAt: editing?.createdAt || new Date().toISOString(),
+    createdBy: editing ? sanitizeStr(editing.createdBy ?? '', 160) : sanitizeStr(actor.fullName || actor.email, 160),
+    createdAt: editing ? sanitizeStr(editing.createdAt, 40) || new Date().toISOString() : new Date().toISOString(),
   };
   if (!item.title) throw new Error('กรุณาระบุชื่ออัลบั้มรูปภาพ');
 
   const audit = buildAuditDoc(actor, editing ? 'แก้ไขอัลบั้มรูปภาพ' : 'สร้างอัลบั้มรูปภาพ', item.title);
   try {
     await runTransaction(db, async (tx) => {
-      tx.set(doc(db, 'photo_albums', id), item);
+      const ref = doc(db, 'photo_albums', id);
+      const snap = await tx.get(ref);
+      const payload: PhotoAlbum = snap.exists()
+        ? {
+            ...item,
+            createdBy: sanitizeStr((snap.data() as PhotoAlbum).createdBy ?? '', 160),
+            createdAt: sanitizeStr((snap.data() as PhotoAlbum).createdAt, 40) || item.createdAt,
+          }
+        : item;
+      tx.set(ref, payload);
       tx.set(doc(db, 'audit_logs', audit.id), audit);
     });
     return item;
@@ -1429,21 +1438,24 @@ export async function setAlbumCoverTx(
   if (!coverUrl) throw new Error('ไม่พบ URL รูปภาพสำหรับตั้งเป็นปกอัลบั้ม');
   const audit = buildAuditDoc(actor, 'เปลี่ยนภาพปกอัลบั้ม', `${album.title} -> ${photo.title}`);
   try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'photo_albums', album.id), {
-      ...album,
-      coverImageUrl: coverUrl,
-    });
-    for (const gp of albumPhotos) {
-      if (gp.id === photo.id || gp.isCover) {
-        batch.set(doc(db, 'gallery', gp.id), {
-          ...gp,
-          isCover: gp.id === photo.id,
-        });
+    await runTransaction(db, async (tx) => {
+      const albumRef = doc(db, 'photo_albums', album.id);
+      const albumSnap = await tx.get(albumRef);
+      if (albumSnap.exists()) {
+        tx.update(albumRef, { coverImageUrl: coverUrl });
       }
-    }
-    batch.set(doc(db, 'audit_logs', audit.id), audit);
-    await batch.commit();
+      const targetRefs = albumPhotos
+        .filter((gp) => gp.id === photo.id || gp.isCover)
+        .map((gp) => ({ id: gp.id, isCover: gp.id === photo.id }));
+      for (const target of targetRefs) {
+        const gRef = doc(db, 'gallery', target.id);
+        const gSnap = await tx.get(gRef);
+        if (gSnap.exists()) {
+          tx.update(gRef, { isCover: target.isCover });
+        }
+      }
+      tx.set(doc(db, 'audit_logs', audit.id), audit);
+    });
   } catch (err) {
     await logSystemError('admin', 'setAlbumCoverTx', `photo_albums/${album.id}`, err);
     handleFirestoreError(err, OperationType.UPDATE, `photo_albums/${album.id}`);
@@ -1503,7 +1515,7 @@ export async function addGalleryItemsTx(
       fileSize,
       mediaFileId: medId,
       isCover: Boolean(row.isCover),
-      uploadedAt: eventDate,
+      uploadedAt: eventDate.slice(0, 30),
     });
 
     createdMedia.push({
@@ -1517,13 +1529,13 @@ export async function addGalleryItemsTx(
       thumbnailUrl: thumbUrl,
       category,
       albumId,
-      description: description || title,
+      description: sanitizeStr(description || title, 2000),
       eventDate,
       resolution: sanitizeStr(row.resolution, 60),
       durationSec: 0,
       viewCount: 0,
       allowDownload,
-      uploadedBy: actor.fullName || actor.email,
+      uploadedBy: sanitizeStr(actor.fullName || actor.email, 160),
       uploadedAt: nowIso,
       sourceKind: imageUrl.startsWith('/uploads/') ? 'upload' : 'external',
     });
@@ -1533,22 +1545,29 @@ export async function addGalleryItemsTx(
 
   const audit = buildAuditDoc(actor, 'เพิ่มภาพในคลังภาพและคลังสื่อกลาง', `${createdGallery.length} รูป`);
   try {
-    const batch = writeBatch(db);
-    for (const g of createdGallery) {
-      batch.set(doc(db, 'gallery', g.id), g);
+    // Firestore writeBatch supports max 500 ops; each gallery item creates 2 docs -> chunk by 200 items max
+    const CHUNK_ITEMS = 200;
+    const chosenCover =
+      createdGallery.find((g) => g.isCover) || (!albumToUpdate?.coverImageUrl ? createdGallery[0] : null);
+
+    for (let start = 0; start < createdGallery.length; start += CHUNK_ITEMS) {
+      const end = Math.min(createdGallery.length, start + CHUNK_ITEMS);
+      const isLastChunk = end === createdGallery.length;
+      const batch = writeBatch(db);
+      for (let i = start; i < end; i++) {
+        batch.set(doc(db, 'gallery', createdGallery[i].id), createdGallery[i]);
+        batch.set(doc(db, 'media_files', createdMedia[i].id), createdMedia[i]);
+      }
+      if (isLastChunk) {
+        if (albumToUpdate && chosenCover) {
+          batch.update(doc(db, 'photo_albums', albumToUpdate.id), {
+            coverImageUrl: chosenCover.imageUrl,
+          });
+        }
+        batch.set(doc(db, 'audit_logs', audit.id), audit);
+      }
+      await batch.commit();
     }
-    for (const m of createdMedia) {
-      batch.set(doc(db, 'media_files', m.id), m);
-    }
-    const chosenCover = createdGallery.find((g) => g.isCover) || (!albumToUpdate?.coverImageUrl ? createdGallery[0] : null);
-    if (albumToUpdate && chosenCover) {
-      batch.set(doc(db, 'photo_albums', albumToUpdate.id), {
-        ...albumToUpdate,
-        coverImageUrl: chosenCover.imageUrl,
-      });
-    }
-    batch.set(doc(db, 'audit_logs', audit.id), audit);
-    await batch.commit();
     return createdGallery;
   } catch (err) {
     await logSystemError('admin', 'addGalleryItemsTx', 'gallery', err);
@@ -1574,6 +1593,7 @@ export async function updateGalleryItemTx(
     title: sanitizeStr(input.title, 200) || editing.title,
     category: input.category || editing.category,
     imageUrl: sanitizeSafeUrl(input.imageUrl) || editing.imageUrl,
+    thumbnailUrl: sanitizeSafeUrl(editing.thumbnailUrl) || sanitizeSafeUrl(input.imageUrl) || editing.imageUrl,
     description:
       input.description !== undefined ? sanitizeStr(input.description, 1500) : editing.description || '',
     eventDate:
@@ -1581,25 +1601,28 @@ export async function updateGalleryItemTx(
     albumId: input.albumId !== undefined ? sanitizeStr(input.albumId, 128) : editing.albumId || '',
     allowDownload:
       typeof input.allowDownload === 'boolean' ? input.allowDownload : editing.allowDownload ?? true,
+    fileSize: Math.max(0, Math.round(Number(editing.fileSize) || 0)),
+    uploadedAt: sanitizeStr(editing.uploadedAt, 30) || new Date().toISOString().slice(0, 10),
   };
   const audit = buildAuditDoc(actor, 'แก้ไขข้อมูลคลังภาพ', item.title);
   try {
     await runTransaction(db, async (tx) => {
-      let mediaDocData: MediaFile | null = null;
+      let mediaExists = false;
+      let mediaEventDate = '';
       if (item.mediaFileId) {
         const ms = await tx.get(doc(db, 'media_files', item.mediaFileId));
         if (ms.exists()) {
-          mediaDocData = ms.data() as MediaFile;
+          mediaExists = true;
+          mediaEventDate = (ms.data() as MediaFile).eventDate || '';
         }
       }
       tx.set(doc(db, 'gallery', item.id), item);
-      if (mediaDocData && item.mediaFileId) {
-        tx.set(doc(db, 'media_files', item.mediaFileId), {
-          ...mediaDocData,
+      if (mediaExists && item.mediaFileId) {
+        tx.update(doc(db, 'media_files', item.mediaFileId), {
           title: item.title,
           category: item.category,
-          description: item.description || item.title,
-          eventDate: item.eventDate || mediaDocData.eventDate,
+          description: sanitizeStr(item.description || item.title, 2000),
+          eventDate: item.eventDate || mediaEventDate,
           albumId: item.albumId || '',
           allowDownload: item.allowDownload ?? true,
         });
@@ -1656,7 +1679,7 @@ export async function upsertMediaFileTx(
     fileSize:
       input.fileSize !== undefined
         ? Math.max(0, Math.round(Number(input.fileSize) || 0))
-        : editing?.fileSize ?? 0,
+        : Math.max(0, Math.round(Number(editing?.fileSize) || 0)),
     url: cleanUrl,
     thumbnailUrl:
       input.thumbnailUrl !== undefined
@@ -1673,15 +1696,15 @@ export async function upsertMediaFileTx(
     durationSec:
       input.durationSec !== undefined
         ? Math.max(0, Math.round(Number(input.durationSec) || 0))
-        : editing?.durationSec ?? 0,
+        : Math.max(0, Math.round(Number(editing?.durationSec) || 0)),
     viewCount:
       input.viewCount !== undefined
         ? Math.max(0, Math.round(Number(input.viewCount) || 0))
-        : editing?.viewCount ?? 0,
+        : Math.max(0, Math.round(Number(editing?.viewCount) || 0)),
     allowDownload:
       typeof input.allowDownload === 'boolean' ? input.allowDownload : editing?.allowDownload ?? true,
-    uploadedBy: editing?.uploadedBy || actor.fullName || actor.email,
-    uploadedAt: editing?.uploadedAt || new Date().toISOString(),
+    uploadedBy: editing ? sanitizeStr(editing.uploadedBy ?? '', 160) : sanitizeStr(actor.fullName || actor.email, 160),
+    uploadedAt: editing ? sanitizeStr(editing.uploadedAt, 40) || new Date().toISOString() : new Date().toISOString(),
     sourceKind:
       input.sourceKind ||
       editing?.sourceKind ||
@@ -1696,7 +1719,16 @@ export async function upsertMediaFileTx(
 
   try {
     await runTransaction(db, async (tx) => {
-      tx.set(doc(db, 'media_files', id), item);
+      const ref = doc(db, 'media_files', id);
+      const snap = await tx.get(ref);
+      const payload: MediaFile = snap.exists()
+        ? {
+            ...item,
+            uploadedBy: sanitizeStr((snap.data() as MediaFile).uploadedBy ?? '', 160),
+            uploadedAt: sanitizeStr((snap.data() as MediaFile).uploadedAt, 40) || item.uploadedAt,
+          }
+        : item;
+      tx.set(ref, payload);
       tx.set(doc(db, 'audit_logs', audit.id), audit);
     });
     return item;

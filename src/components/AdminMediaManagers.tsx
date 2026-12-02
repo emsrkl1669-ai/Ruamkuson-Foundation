@@ -192,8 +192,17 @@ export const AdminVideosView: React.FC<{
 
   const handleSelectVideoFile = async (file: File) => {
     setErrMsg('');
-    const allowedExt = /\.(mp4|mov|avi|webm)$/i.test(file.name);
-    if (!allowedExt) {
+    const cleanMime = (file.type || '').trim().toLowerCase().split(';')[0];
+    const allowedExt = /\.(mp4|m4v|mov|avi|webm)$/i.test(file.name);
+    const allowedMime =
+      cleanMime === 'video/mp4' ||
+      cleanMime === 'application/mp4' ||
+      cleanMime === 'video/x-m4v' ||
+      cleanMime === 'video/quicktime' ||
+      cleanMime === 'video/x-msvideo' ||
+      cleanMime === 'video/avi' ||
+      cleanMime === 'video/webm';
+    if (!allowedExt && !allowedMime) {
       setErrMsg('รองรับเฉพาะไฟล์วิดีโอ MP4, MOV, AVI หรือ WEBM เท่านั้น');
       return;
     }
@@ -568,7 +577,7 @@ export const AdminVideosView: React.FC<{
                 </span>
                 <input
                   type="file"
-                  accept="video/mp4,video/quicktime,video/x-msvideo,video/webm,video/*,.mp4,.mov,.avi,.webm"
+                  accept="video/mp4,video/quicktime,video/x-msvideo,video/webm,video/*,.mp4,.m4v,.mov,.avi,.webm"
                   disabled={saving}
                   onChange={(e) => {
                     const f = e.target.files?.[0];
@@ -688,7 +697,7 @@ export const AdminVideosView: React.FC<{
                   <span>เปลี่ยนภาพปก</span>
                   <input
                     type="file"
-                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.jfif,.png,.webp"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (!f) return;
@@ -747,10 +756,14 @@ export const AdminVideosView: React.FC<{
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || processingVideoMeta}
               className="px-5 py-2 bg-[#0B1F3A] disabled:opacity-50 text-white text-sm font-semibold rounded-lg cursor-pointer"
             >
-              {saving ? 'กำลังอัปโหลดและบันทึก...' : 'บันทึกวิดีโอ'}
+              {saving
+                ? 'กำลังอัปโหลดและบันทึก...'
+                : processingVideoMeta
+                ? 'กำลังประมวลผลภาพปกวิดีโอ...'
+                : 'บันทึกวิดีโอ'}
             </button>
           </div>
         </form>
@@ -813,68 +826,93 @@ export const AdminMediaLibraryView: React.FC<{
     });
   }, [state.mediaFiles, search, typeFilter, catFilter]);
 
-  const handleQuickUpload = async (file: File) => {
+  const [editErrMsg, setEditErrMsg] = useState('');
+  const [draggingLib, setDraggingLib] = useState(false);
+
+  const handleQuickUploads = async (files: File[]) => {
+    if (!files.length) return;
     setErrMsg('');
     setUploadingPct(0);
+    let savedAny = false;
     try {
-      const ext = file.name.toLowerCase();
-      let mediaType: MediaType = 'document';
-      let resolution = '';
-      let durationSec = 0;
-      let thumbUrl = '';
+      const totalBytes = files.reduce((s, f) => s + Math.max(1, f.size), 0);
+      let completedBytes = 0;
 
-      if (/\.(jpg|jpeg|png|webp)$/.test(ext)) {
-        mediaType = 'image';
-        try {
-          const thumbRes = await generateImageThumbnailFile(file);
-          if (thumbRes) {
-            resolution = thumbRes.resolution;
-            const upThumb = await uploadAdminFile(thumbRes.thumbFile);
-            thumbUrl = upThumb.url;
+      for (const file of files) {
+        const ext = file.name.toLowerCase();
+        const mime = (file.type || '').toLowerCase();
+        let mediaType: MediaType = 'document';
+        let resolution = '';
+        let durationSec = 0;
+        let thumbUrl = '';
+
+        if (/\.(jpg|jpeg|jfif|png|webp)$/.test(ext) || (mime.startsWith('image/') && !mime.includes('svg'))) {
+          mediaType = 'image';
+          try {
+            const thumbRes = await generateImageThumbnailFile(file);
+            if (thumbRes) {
+              resolution = thumbRes.resolution;
+              const upThumb = await uploadAdminFile(thumbRes.thumbFile);
+              thumbUrl = upThumb.url;
+            }
+          } catch {
+            // Non-fatal: fallback to main uploaded image URL
           }
-        } catch {
-          // Non-fatal: fallback to main uploaded image URL
-        }
-      } else if (/\.(mp4|mov|avi|webm)$/.test(ext)) {
-        mediaType = 'video';
-        try {
-          const vidMeta = await generateVideoThumbnailAndMeta(file);
-          resolution = vidMeta.resolution;
-          durationSec = vidMeta.durationSec;
-          if (vidMeta.thumbFile) {
-            const upThumb = await uploadAdminFile(vidMeta.thumbFile);
-            thumbUrl = upThumb.url;
+        } else if (/\.(mp4|m4v|mov|avi|webm)$/.test(ext) || mime.startsWith('video/')) {
+          mediaType = 'video';
+          try {
+            const vidMeta = await generateVideoThumbnailAndMeta(file);
+            resolution = vidMeta.resolution;
+            durationSec = vidMeta.durationSec;
+            if (vidMeta.thumbFile) {
+              const upThumb = await uploadAdminFile(vidMeta.thumbFile);
+              thumbUrl = upThumb.url;
+            }
+          } catch {
+            // Non-fatal: continue saving video even if thumbnail fails
           }
-        } catch {
-          // Non-fatal: continue saving video even if thumbnail fails
         }
+
+        const fSize = Math.max(1, file.size);
+        const uploaded = await uploadAdminFileWithProgress(file, (pct) => {
+          const overall = Math.min(
+            99,
+            Math.round(((completedBytes + (pct / 100) * fSize) / totalBytes) * 100)
+          );
+          setUploadingPct(overall);
+        });
+        completedBytes += fSize;
+
+        await upsertMediaFileTx(actor, {
+          title: file.name.replace(/\.[^.]+$/, '') || 'ไฟล์สื่อมูลนิธิ',
+          fileName: uploaded.filename || file.name,
+          mediaType,
+          mimeType: uploaded.mimeType || file.type,
+          fileSize: uploaded.size || file.size,
+          url: uploaded.url,
+          thumbnailUrl: thumbUrl || (mediaType === 'image' ? uploaded.url : ''),
+          category: mediaType === 'video' ? 'วิดีโอภารกิจ' : mediaType === 'image' ? 'ช่วยเหลือประชาชน' : 'เอกสารทั่วไป',
+          eventDate: new Date().toISOString().slice(0, 10),
+          resolution,
+          durationSec,
+          allowDownload: true,
+          sourceKind: 'upload',
+        });
+        savedAny = true;
       }
-
-      const uploaded = await uploadAdminFileWithProgress(file, (pct) => setUploadingPct(pct));
-      await upsertMediaFileTx(actor, {
-        title: file.name.replace(/\.[^.]+$/, ''),
-        fileName: uploaded.filename || file.name,
-        mediaType,
-        mimeType: uploaded.mimeType || file.type,
-        fileSize: uploaded.size || file.size,
-        url: uploaded.url,
-        thumbnailUrl: thumbUrl || (mediaType === 'image' ? uploaded.url : ''),
-        category: mediaType === 'video' ? 'วิดีโอภารกิจ' : mediaType === 'image' ? 'ช่วยเหลือประชาชน' : 'เอกสารทั่วไป',
-        eventDate: new Date().toISOString().slice(0, 10),
-        resolution,
-        durationSec,
-        allowDownload: true,
-        sourceKind: 'upload',
-      });
-      await onRefresh();
+      setUploadingPct(100);
     } catch (err) {
       setErrMsg(extractErrorMessage(err));
     } finally {
+      if (savedAny) {
+        await onRefresh().catch(() => undefined);
+      }
       setUploadingPct(null);
     }
   };
 
   const openEditModal = (m: MediaFile) => {
+    setEditErrMsg('');
     setEditing(m);
     setEditForm({
       title: m.title,
@@ -889,6 +927,7 @@ export const AdminMediaLibraryView: React.FC<{
     e.preventDefault();
     if (!editing) return;
     setSaving(true);
+    setEditErrMsg('');
     setErrMsg('');
     try {
       await upsertMediaFileTx(
@@ -907,7 +946,7 @@ export const AdminMediaLibraryView: React.FC<{
       setEditing(null);
       await onRefresh();
     } catch (err) {
-      setErrMsg(extractErrorMessage(err));
+      setEditErrMsg(extractErrorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -999,24 +1038,41 @@ export const AdminMediaLibraryView: React.FC<{
       </div>
 
       {/* Header & Quick Upload */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDraggingLib(true);
+        }}
+        onDragLeave={() => setDraggingLib(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDraggingLib(false);
+          if (uploadingPct === null && e.dataTransfer.files.length > 0) {
+            void handleQuickUploads(Array.from(e.dataTransfer.files));
+          }
+        }}
+        className={`bg-white border rounded-xl p-5 space-y-4 transition-colors ${
+          draggingLib ? 'border-[#C81E1E] bg-red-50/30' : 'border-slate-200'
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-lg font-bold text-[#0B1F3A]">คลังสื่อกลาง (Admin Media Library)</h2>
             <p className="text-xs text-slate-500">
-              ค้นหา ดูตัวอย่าง ย้ายหมวดหมู่ กำหนดสิทธิ์ดาวน์โหลด และลบไฟล์ถาวรจากเซิร์ฟเวอร์
+              ค้นหา ดูตัวอย่าง ย้ายหมวดหมู่ กำหนดสิทธิ์ดาวน์โหลด ลากไฟล์มาวางหรือคลิกอัปโหลดได้ครั้งละหลายไฟล์
             </p>
           </div>
           <label className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#C81E1E] hover:bg-[#9B1C1C] text-white text-sm font-semibold rounded-lg cursor-pointer">
             <Upload className="w-4 h-4" />
-            <span>อัปโหลดสื่อ / เอกสาร PDF</span>
+            <span>{uploadingPct !== null ? `กำลังอัปโหลด ${uploadingPct}%` : 'อัปโหลดสื่อ / เอกสาร PDF'}</span>
             <input
               type="file"
-              accept="image/jpeg,image/png,image/webp,application/pdf,video/mp4,video/quicktime,video/x-msvideo,video/webm,video/*,.jpg,.jpeg,.png,.webp,.pdf,.mp4,.mov,.avi,.webm"
+              multiple
+              accept="image/jpeg,image/png,image/webp,application/pdf,video/mp4,video/quicktime,video/x-msvideo,video/webm,video/*,.jpg,.jpeg,.jfif,.png,.webp,.pdf,.mp4,.m4v,.mov,.avi,.webm"
               disabled={uploadingPct !== null}
               onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void handleQuickUpload(f);
+                const files = Array.from(e.target.files || []);
+                if (files.length > 0) void handleQuickUploads(files);
                 e.target.value = '';
               }}
               className="hidden"
@@ -1282,10 +1338,18 @@ export const AdminMediaLibraryView: React.FC<{
       {/* Edit Metadata / Move Category Modal */}
       <Modal
         open={Boolean(editing)}
-        onClose={() => setEditing(null)}
+        onClose={() => {
+          setEditErrMsg('');
+          setEditing(null);
+        }}
         title="แก้ไขรายละเอียดสื่อ / ย้ายหมวดหมู่"
       >
         <form onSubmit={handleSaveEdit} className="space-y-4">
+          {editErrMsg && (
+            <div className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs font-medium">
+              {editErrMsg}
+            </div>
+          )}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">ชื่อสื่อ / หัวข้อ *</label>
             <input

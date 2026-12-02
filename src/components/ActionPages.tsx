@@ -27,6 +27,7 @@ import {
   formatCurrency,
   formatThaiDate,
   isSafeUrl,
+  extractErrorMessage,
 } from '../lib/api';
 import {
   submitPublicDonation,
@@ -94,7 +95,7 @@ export const DonationsPage: React.FC<ActionPagesProps> = ({
       setSlipUrl(res.url);
       setSlipName(res.filename);
     } catch (err) {
-      setFeedback({ type: 'err', text: (err as Error).message });
+      setFeedback({ type: 'err', text: extractErrorMessage(err) });
     } finally {
       e.target.value = '';
       setUploading(false);
@@ -336,7 +337,8 @@ export const DonationsPage: React.FC<ActionPagesProps> = ({
                   </span>
                   <input
                     type="file"
-                    accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
+                    accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.jfif,.png,.webp,.pdf"
+                    disabled={uploading}
                     onChange={handleSlipUpload}
                     className="hidden"
                   />
@@ -465,7 +467,7 @@ export const VolunteerPage: React.FC<ActionPagesProps> = ({
       setDocumentUrl(res.url);
       setDocName(res.filename);
     } catch (err) {
-      setFeedback({ type: 'err', text: (err as Error).message });
+      setFeedback({ type: 'err', text: extractErrorMessage(err) });
     } finally {
       e.target.value = '';
       setUploading(false);
@@ -644,7 +646,8 @@ export const VolunteerPage: React.FC<ActionPagesProps> = ({
                 </span>
                 <input
                   type="file"
-                  accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
+                  accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.jfif,.png,.webp,.pdf"
+                  disabled={uploading}
                   onChange={handleDocUpload}
                   className="hidden"
                 />

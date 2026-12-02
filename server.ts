@@ -75,16 +75,50 @@ const ADMIN_MEDIA_EXT = new Set([
   '.webm',
 ]);
 
+const EXT_ALIASES: Record<string, string> = {
+  '.jfif': '.jpg',
+  '.pjpeg': '.jpg',
+  '.pjp': '.jpg',
+  '.m4v': '.mp4',
+};
+
+const SAFE_MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/pjpeg': '.jpg',
+  'image/png': '.png',
+  'image/x-png': '.png',
+  'image/webp': '.webp',
+  'application/pdf': '.pdf',
+  'application/x-pdf': '.pdf',
+  'video/mp4': '.mp4',
+  'application/mp4': '.mp4',
+  'video/x-m4v': '.mp4',
+  'video/quicktime': '.mov',
+  'video/x-msvideo': '.avi',
+  'video/avi': '.avi',
+  'video/webm': '.webm',
+};
+
 const BLOCKED_MIME_PREFIXES = ['text/html', 'application/javascript', 'text/javascript', 'image/svg'];
 
 function isAllowedClientMime(mime: string | undefined, allowedTopTypes: ('image' | 'video' | 'pdf')[]): boolean {
-  const m = (mime || '').trim().toLowerCase();
+  const m = (mime || '').trim().toLowerCase().split(';')[0];
   if (!m || m === 'application/octet-stream' || m === 'binary/octet-stream') return true;
   if (BLOCKED_MIME_PREFIXES.some((b) => m.startsWith(b))) return false;
   if (allowedTopTypes.includes('image') && m.startsWith('image/')) return true;
   if (allowedTopTypes.includes('video') && (m.startsWith('video/') || m === 'application/mp4')) return true;
   if (allowedTopTypes.includes('pdf') && (m === 'application/pdf' || m === 'application/x-pdf')) return true;
   return false;
+}
+
+function resolveNormalizedExt(originalName: string, mimeType?: string): string {
+  const rawExt = path.extname(originalName || '').toLowerCase();
+  if (rawExt) {
+    return EXT_ALIASES[rawExt] || rawExt;
+  }
+  const cleanMime = (mimeType || '').trim().toLowerCase().split(';')[0];
+  return SAFE_MIME_TO_EXT[cleanMime] || '';
 }
 
 const TMP_CHUNK_ROOT = path.resolve(PERSISTENT_UPLOAD_DIR, '.tmp_chunks');
@@ -113,7 +147,7 @@ const storage = multer.diskStorage({
     cb(null, PERSISTENT_UPLOAD_DIR);
   },
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
+    const ext = resolveNormalizedExt(file.originalname, file.mimetype);
     const safeExt = ADMIN_MEDIA_EXT.has(ext) ? ext : '.bin';
     const name = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}${safeExt}`;
     cb(null, name);
@@ -124,7 +158,7 @@ const publicUpload = multer({
   storage,
   limits: { fileSize: 15 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
+    const ext = resolveNormalizedExt(file.originalname, file.mimetype);
     if (PUBLIC_IMAGE_PDF_EXT.has(ext) && isAllowedClientMime(file.mimetype, ['image', 'pdf'])) {
       cb(null, true);
     } else {
@@ -137,7 +171,7 @@ const adminMediaUpload = multer({
   storage,
   limits: { fileSize: 250 * 1024 * 1024 }, // 250MB for Full HD / 4K videos
   fileFilter: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
+    const ext = resolveNormalizedExt(file.originalname, file.mimetype);
     if (ADMIN_MEDIA_EXT.has(ext) && isAllowedClientMime(file.mimetype, ['image', 'video', 'pdf'])) {
       cb(null, true);
     } else {
@@ -183,8 +217,8 @@ function isImageMagicBytes(buf: Buffer): boolean {
 
 function isVideoMagicBytes(buf: Buffer): boolean {
   if (buf.length < 8) return false;
-  // MP4 / MOV (ISOBMFF) — check first 128 bytes for atom/box 4CC
-  const headAscii = buf.subarray(0, Math.min(128, buf.length)).toString('ascii');
+  // MP4 / MOV / M4V (ISOBMFF) — check first 8192 bytes for atom/box 4CC
+  const headAscii = buf.subarray(0, Math.min(8192, buf.length)).toString('ascii');
   if (
     headAscii.includes('ftyp') ||
     headAscii.includes('moov') ||
@@ -192,7 +226,8 @@ function isVideoMagicBytes(buf: Buffer): boolean {
     headAscii.includes('mdat') ||
     headAscii.includes('free') ||
     headAscii.includes('skip') ||
-    headAscii.includes('pnot')
+    headAscii.includes('pnot') ||
+    headAscii.includes('uuid')
   ) {
     return true;
   }
@@ -231,7 +266,11 @@ function verifyMagicBytes(buf: Buffer, ext: string): boolean {
   }
 }
 
-function scanAndVerifyUploadedFile(filePath: string, originalName: string): { ok: boolean; reason?: string } {
+function scanAndVerifyUploadedFile(
+  filePath: string,
+  originalName: string,
+  mimeType?: string
+): { ok: boolean; reason?: string } {
   try {
     const stat = fs.statSync(filePath);
     if (stat.size <= 0) {
@@ -239,10 +278,14 @@ function scanAndVerifyUploadedFile(filePath: string, originalName: string): { ok
     }
 
     const fd = fs.openSync(filePath, 'r');
-    const headLen = Math.min(65536, stat.size);
-    const buf = Buffer.alloc(headLen);
-    fs.readSync(fd, buf, 0, headLen, 0);
-    fs.closeSync(fd);
+    let buf: Buffer;
+    try {
+      const headLen = Math.min(65536, stat.size);
+      buf = Buffer.alloc(headLen);
+      fs.readSync(fd, buf, 0, headLen, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
 
     const ascii = buf.toString('latin1');
     // 1. Malware / EICAR test signature check
@@ -261,7 +304,7 @@ function scanAndVerifyUploadedFile(filePath: string, originalName: string): { ok
     }
 
     // 3. Embedded script/XSS rejection inside images or PDFs
-    const ext = path.extname(originalName).toLowerCase();
+    const ext = resolveNormalizedExt(originalName, mimeType);
     if (PUBLIC_IMAGE_PDF_EXT.has(ext)) {
       const lower = ascii.toLowerCase();
       if (lower.includes('<script') || lower.includes('<?php') || (ext !== '.pdf' && lower.includes('<svg'))) {
@@ -270,8 +313,8 @@ function scanAndVerifyUploadedFile(filePath: string, originalName: string): { ok
     }
 
     // 4. Magic-byte format verification matching file category
-    if (!verifyMagicBytes(buf, ext)) {
-      return { ok: false, reason: `รูปแบบเนื้อหาไฟล์ไม่ตรงกับนามสกุล ${ext}` };
+    if (!ext || !verifyMagicBytes(buf, ext)) {
+      return { ok: false, reason: `รูปแบบเนื้อหาไฟล์ไม่ตรงกับนามสกุล ${ext || '(ไม่ระบุ)'}` };
     }
 
     return { ok: true };
@@ -327,6 +370,8 @@ async function startServer(): Promise<void> {
 
     // Private revalidation allows browser Range requests on HTML5 <video> while preventing stale cache
     res.setHeader('Cache-Control', 'private, no-cache, must-revalidate');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Accept-Ranges', 'bytes');
 
     if (req.query.download === '1') {
       const requestedName =
@@ -357,7 +402,7 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'ไม่พบไฟล์ที่อัปโหลด' });
       return;
     }
-    const scan = scanAndVerifyUploadedFile(req.file.path, req.file.originalname);
+    const scan = scanAndVerifyUploadedFile(req.file.path, req.file.originalname, req.file.mimetype);
     if (!scan.ok) {
       safeUnlink(req.file.path);
       res.status(400).json({ error: scan.reason || 'ไฟล์ไม่ผ่านการตรวจสอบความปลอดภัย' });
@@ -376,7 +421,7 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'ไม่พบไฟล์ที่อัปโหลด' });
       return;
     }
-    const scan = scanAndVerifyUploadedFile(req.file.path, req.file.originalname);
+    const scan = scanAndVerifyUploadedFile(req.file.path, req.file.originalname, req.file.mimetype);
     if (!scan.ok) {
       safeUnlink(req.file.path);
       res.status(400).json({ error: scan.reason || 'ไฟล์ไม่ผ่านการตรวจสอบความปลอดภัย' });
@@ -396,7 +441,7 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'ไม่พบไฟล์ที่อัปโหลด' });
       return;
     }
-    const scan = scanAndVerifyUploadedFile(req.file.path, req.file.originalname);
+    const scan = scanAndVerifyUploadedFile(req.file.path, req.file.originalname, req.file.mimetype);
     if (!scan.ok) {
       safeUnlink(req.file.path);
       res.status(400).json({ error: scan.reason || 'ไฟล์ไม่ผ่านการตรวจสอบความปลอดภัย' });
@@ -420,7 +465,7 @@ async function startServer(): Promise<void> {
 
     const accepted: { url: string; filename: string; mimeType: string; size: number }[] = [];
     for (const f of files) {
-      const scan = scanAndVerifyUploadedFile(f.path, f.originalname);
+      const scan = scanAndVerifyUploadedFile(f.path, f.originalname, f.mimetype);
       if (!scan.ok) {
         // Reject entire unsafe batch and clean up
         for (const allF of files) safeUnlink(allF.path);
@@ -442,7 +487,7 @@ async function startServer(): Promise<void> {
   const CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
   const MAX_ADMIN_UPLOAD_BYTES = 250 * 1024 * 1024;
 
-  app.post('/api/upload-chunk/init', requireFirebaseAdminToken, (req, res) => {
+  app.post('/api/upload-chunk/init', requireFirebaseAdminToken, async (req, res) => {
     const filename = typeof req.body?.filename === 'string' ? req.body.filename.trim() : '';
     const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim() : '';
     const totalSize = Number(req.body?.totalSize);
@@ -452,7 +497,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const ext = path.extname(filename).toLowerCase();
+    const ext = resolveNormalizedExt(filename, mimeType);
     if (!ADMIN_MEDIA_EXT.has(ext) || !isAllowedClientMime(mimeType, ['image', 'video', 'pdf'])) {
       res.status(400).json({
         error: 'อนุญาตเฉพาะรูปภาพ (JPG, PNG, WEBP), วิดีโอ (MP4, MOV, AVI, WEBM) และ PDF ขนาดไม่เกิน 250MB',
@@ -468,8 +513,8 @@ async function startServer(): Promise<void> {
     cleanupStaleChunks();
     const uploadId = crypto.randomUUID();
     const sessionDir = path.resolve(TMP_CHUNK_ROOT, uploadId);
-    fs.mkdirSync(sessionDir, { recursive: true });
-    fs.writeFileSync(
+    await fs.promises.mkdir(sessionDir, { recursive: true });
+    await fs.promises.writeFile(
       path.join(sessionDir, 'meta.json'),
       JSON.stringify({
         originalName: path.basename(filename),
@@ -487,8 +532,8 @@ async function startServer(): Promise<void> {
   app.post(
     '/api/upload-chunk/:uploadId',
     requireFirebaseAdminToken,
-    express.raw({ type: 'application/octet-stream', limit: '8mb' }),
-    (req, res) => {
+    express.raw({ type: '*/*', limit: '8mb' }),
+    async (req, res) => {
       const uploadId = String(req.params.uploadId || '').trim();
       if (!/^[a-f0-9-]+$/i.test(uploadId)) {
         res.status(400).json({ error: 'รหัสเซสชันอัปโหลดไม่ถูกต้อง' });
@@ -516,12 +561,12 @@ async function startServer(): Promise<void> {
       }
 
       const chunkPath = path.join(sessionDir, `chunk-${String(idx).padStart(6, '0')}`);
-      fs.writeFileSync(chunkPath, body);
+      await fs.promises.writeFile(chunkPath, body);
       res.json({ ok: true, index: idx, receivedBytes: body.length });
     }
   );
 
-  app.post('/api/upload-chunk/:uploadId/complete', requireFirebaseAdminToken, (req, res) => {
+  app.post('/api/upload-chunk/:uploadId/complete', requireFirebaseAdminToken, async (req, res) => {
     const uploadId = String(req.params.uploadId || '').trim();
     if (!/^[a-f0-9-]+$/i.test(uploadId)) {
       res.status(400).json({ error: 'รหัสเซสชันอัปโหลดไม่ถูกต้อง' });
@@ -537,49 +582,60 @@ async function startServer(): Promise<void> {
 
     let finalPath = '';
     try {
-      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
+      const meta = JSON.parse(await fs.promises.readFile(metaPath, 'utf8')) as {
         originalName: string;
         ext: string;
         mimeType: string;
         totalSize: number;
       };
 
-      const chunkFiles = fs
-        .readdirSync(sessionDir)
+      const chunkFiles = (await fs.promises.readdir(sessionDir))
         .filter((f) => /^chunk-\d{6}$/.test(f))
         .sort();
 
       const expectedChunks = Number(req.body?.totalChunks);
-      if (chunkFiles.length === 0 || (Number.isInteger(expectedChunks) && expectedChunks > 0 && chunkFiles.length !== expectedChunks)) {
-        fs.rmSync(sessionDir, { recursive: true, force: true });
+      if (
+        chunkFiles.length === 0 ||
+        (Number.isInteger(expectedChunks) && expectedChunks > 0 && chunkFiles.length !== expectedChunks)
+      ) {
+        await fs.promises.rm(sessionDir, { recursive: true, force: true });
         res.status(400).json({ error: 'ชิ้นส่วนไฟล์ที่อัปโหลดไม่ครบถ้วน กรุณาอัปโหลดใหม่อีกครั้ง' });
         return;
       }
 
-      const safeExt = ADMIN_MEDIA_EXT.has(meta.ext) ? meta.ext : '.bin';
+      const normalizedExt = resolveNormalizedExt(meta.originalName, meta.mimeType);
+      const safeExt = ADMIN_MEDIA_EXT.has(meta.ext)
+        ? meta.ext
+        : ADMIN_MEDIA_EXT.has(normalizedExt)
+        ? normalizedExt
+        : '.bin';
       const finalFilename = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}${safeExt}`;
       finalPath = path.resolve(PERSISTENT_UPLOAD_DIR, finalFilename);
 
-      const outFd = fs.openSync(finalPath, 'w');
+      const outHandle = await fs.promises.open(finalPath, 'w');
       try {
         for (const cf of chunkFiles) {
-          const buf = fs.readFileSync(path.join(sessionDir, cf));
-          fs.writeSync(outFd, buf);
+          const buf = await fs.promises.readFile(path.join(sessionDir, cf));
+          await outHandle.write(buf, 0, buf.length);
         }
       } finally {
-        fs.closeSync(outFd);
+        await outHandle.close();
       }
 
-      fs.rmSync(sessionDir, { recursive: true, force: true });
+      await fs.promises.rm(sessionDir, { recursive: true, force: true });
 
-      const stat = fs.statSync(finalPath);
-      if (stat.size <= 0 || stat.size > MAX_ADMIN_UPLOAD_BYTES || (meta.totalSize > 0 && stat.size !== meta.totalSize)) {
+      const stat = await fs.promises.stat(finalPath);
+      if (
+        stat.size <= 0 ||
+        stat.size > MAX_ADMIN_UPLOAD_BYTES ||
+        (meta.totalSize > 0 && stat.size !== meta.totalSize)
+      ) {
         safeUnlink(finalPath);
         res.status(400).json({ error: 'ขนาดไฟล์ที่รวมได้ไม่ครบถ้วนหรือไม่ตรงตามต้นฉบับ กรุณาลองใหม่' });
         return;
       }
 
-      const scan = scanAndVerifyUploadedFile(finalPath, meta.originalName);
+      const scan = scanAndVerifyUploadedFile(finalPath, meta.originalName, meta.mimeType);
       if (!scan.ok) {
         safeUnlink(finalPath);
         res.status(400).json({ error: scan.reason || 'ไฟล์ไม่ผ่านการตรวจสอบความปลอดภัย' });
@@ -595,7 +651,7 @@ async function startServer(): Promise<void> {
     } catch {
       safeUnlink(finalPath);
       try {
-        fs.rmSync(sessionDir, { recursive: true, force: true });
+        await fs.promises.rm(sessionDir, { recursive: true, force: true });
       } catch {
         // ignore cleanup error
       }
@@ -647,6 +703,18 @@ async function startServer(): Promise<void> {
         if (err.code === 'LIMIT_FILE_SIZE') {
           res.status(413).json({
             error: 'ไฟล์มีขนาดใหญ่เกินกว่าที่ระบบกำหนด (รูปภาพ/สลิปสาธารณะไม่เกิน 15MB, สื่อผู้ดูแลระบบไม่เกิน 250MB)',
+          });
+          return;
+        }
+        if (err.code === 'LIMIT_FILE_COUNT') {
+          res.status(400).json({
+            error: 'จำนวนไฟล์เกินกว่าที่อนุญาตต่อครั้ง (สูงสุด 30 ไฟล์ต่อครั้ง)',
+          });
+          return;
+        }
+        if (err.code === 'LIMIT_UNEXPECTED_FILE' || err.code === 'LIMIT_PART_COUNT') {
+          res.status(400).json({
+            error: 'รูปแบบข้อมูลการอัปโหลดไม่ถูกต้อง กรุณาลองเลือกไฟล์ใหม่อีกครั้ง',
           });
           return;
         }

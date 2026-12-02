@@ -324,12 +324,15 @@ export const AdminSettingsView: React.FC<{
     }
   }, [state.settings, isDirty]);
 
+  const [uploadingField, setUploadingField] = useState<string | null>(null);
+
   const handleImageUpload = async (
     field: 'logoUrl' | 'heroBannerUrl' | 'aboutImageUrl' | 'qrEdonationUrl' | 'qrPromptpayUrl',
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setUploadingField(field);
     setErrMsg('');
     try {
       const res = await uploadAdminFile(file);
@@ -337,6 +340,7 @@ export const AdminSettingsView: React.FC<{
     } catch (err) {
       setErrMsg(extractErrorMessage(err));
     } finally {
+      setUploadingField(null);
       e.target.value = '';
     }
   };
@@ -484,10 +488,11 @@ export const AdminSettingsView: React.FC<{
               />
               <label className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-xs font-semibold rounded-lg cursor-pointer">
                 <Upload className="w-3.5 h-3.5" />
-                <span>อัปโหลดโลโก้ใหม่</span>
+                <span>{uploadingField === 'logoUrl' ? 'กำลังอัปโหลด...' : 'อัปโหลดโลโก้ใหม่'}</span>
                 <input
                   type="file"
-                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.jfif,.png,.webp"
+                  disabled={uploadingField !== null}
                   onChange={(e) => handleImageUpload('logoUrl', e)}
                   className="hidden"
                 />
@@ -505,10 +510,11 @@ export const AdminSettingsView: React.FC<{
               />
               <label className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-xs font-semibold rounded-lg cursor-pointer">
                 <Upload className="w-3.5 h-3.5" />
-                <span>อัปโหลดภาพแบนเนอร์</span>
+                <span>{uploadingField === 'heroBannerUrl' ? 'กำลังอัปโหลด...' : 'อัปโหลดภาพแบนเนอร์'}</span>
                 <input
                   type="file"
-                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.jfif,.png,.webp"
+                  disabled={uploadingField !== null}
                   onChange={(e) => handleImageUpload('heroBannerUrl', e)}
                   className="hidden"
                 />
@@ -569,10 +575,11 @@ export const AdminSettingsView: React.FC<{
           />
           <label className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-xs font-semibold rounded-lg cursor-pointer">
             <Upload className="w-3.5 h-3.5" />
-            <span>เปลี่ยนภาพหน้าเกี่ยวกับมูลนิธิ</span>
+            <span>{uploadingField === 'aboutImageUrl' ? 'กำลังอัปโหลด...' : 'เปลี่ยนภาพหน้าเกี่ยวกับมูลนิธิ'}</span>
             <input
               type="file"
-              accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+              accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.jfif,.png,.webp"
+              disabled={uploadingField !== null}
               onChange={(e) => handleImageUpload('aboutImageUrl', e)}
               className="hidden"
             />
@@ -768,10 +775,11 @@ export const AdminSettingsView: React.FC<{
             />
             <label className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-xs font-semibold rounded-lg cursor-pointer">
               <Upload className="w-3.5 h-3.5" />
-              <span>อัปโหลด QR e-Donation</span>
+              <span>{uploadingField === 'qrEdonationUrl' ? 'กำลังอัปโหลด...' : 'อัปโหลด QR e-Donation'}</span>
               <input
                 type="file"
-                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.jfif,.png,.webp"
+                disabled={uploadingField !== null}
                 onChange={(e) => handleImageUpload('qrEdonationUrl', e)}
                 className="hidden"
               />
@@ -785,10 +793,11 @@ export const AdminSettingsView: React.FC<{
             />
             <label className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-xs font-semibold rounded-lg cursor-pointer">
               <Upload className="w-3.5 h-3.5" />
-              <span>อัปโหลด QR พร้อมเพย์</span>
+              <span>{uploadingField === 'qrPromptpayUrl' ? 'กำลังอัปโหลด...' : 'อัปโหลด QR พร้อมเพย์'}</span>
               <input
                 type="file"
-                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.jfif,.png,.webp"
+                disabled={uploadingField !== null}
                 onChange={(e) => handleImageUpload('qrPromptpayUrl', e)}
                 className="hidden"
               />

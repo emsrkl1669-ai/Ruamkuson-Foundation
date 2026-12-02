@@ -528,10 +528,12 @@ export const UniversalVideoPlayer: React.FC<{
   const [speed, setSpeed] = useState(1);
   const [copied, setCopied] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [playbackError, setPlaybackError] = useState(false);
 
   useEffect(() => {
     startedRef.current = false;
     setPlaying(false);
+    setPlaybackError(false);
     setCurrentTime(0);
     setDuration(0);
   }, [url]);
@@ -654,19 +656,47 @@ export const UniversalVideoPlayer: React.FC<{
           }}
           onPause={() => setPlaying(false)}
           onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+          onLoadedMetadata={(e) => {
+            setPlaybackError(false);
+            setDuration(e.currentTarget.duration || 0);
+          }}
+          onError={() => {
+            setPlaying(false);
+            setPlaybackError(true);
+          }}
           onEnded={() => setPlaying(false)}
           className="w-full h-full object-contain cursor-pointer"
         />
-        {!playing && (
-          <button
-            type="button"
-            onClick={togglePlay}
-            aria-label="เล่นวิดีโอ"
-            className="absolute inset-0 m-auto w-16 h-16 rounded-full bg-[#C81E1E]/90 hover:bg-[#C81E1E] text-white flex items-center justify-center shadow-xl transition-transform hover:scale-105 cursor-pointer"
-          >
-            <Play className="w-7 h-7 fill-white ml-0.5" />
-          </button>
+        {playbackError ? (
+          <div className="absolute inset-0 bg-slate-950/90 text-white flex flex-col items-center justify-center p-4 text-center space-y-2.5">
+            <p className="text-sm font-semibold">
+              เบราว์เซอร์นี้ไม่รองรับการเล่นไฟล์วิดีโอรูปแบบนี้โดยตรง
+            </p>
+            <p className="text-xs text-slate-300 max-w-md">
+              แนะนำให้ใช้วิดีโอรูปแบบ MP4 (H.264) หรือดาวน์โหลดไฟล์เพื่อเปิดดูบนอุปกรณ์ของคุณ
+            </p>
+            {isSafeUrl(url) && (
+              <a
+                href={buildDownloadUrl(url, `${(title || 'video').slice(0, 40)}`) }
+                download
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#C81E1E] hover:bg-[#9B1C1E] text-white text-xs font-semibold"
+              >
+                <Download className="w-4 h-4" />
+                <span>ดาวน์โหลดไฟล์วิดีโอ</span>
+              </a>
+            )}
+          </div>
+        ) : (
+          !playing && (
+            <button
+              type="button"
+              onClick={togglePlay}
+              aria-label="เล่นวิดีโอ"
+              className="absolute inset-0 m-auto w-16 h-16 rounded-full bg-[#C81E1E]/90 hover:bg-[#C81E1E] text-white flex items-center justify-center shadow-xl transition-transform hover:scale-105 cursor-pointer"
+            >
+              <Play className="w-7 h-7 fill-white ml-0.5" />
+            </button>
+          )
         )}
       </div>
 

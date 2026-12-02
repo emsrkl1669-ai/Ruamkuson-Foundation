@@ -390,7 +390,7 @@ export const AdminNewsView: React.FC<{
                   <span>{uploading ? 'กำลังอัปโหลด...' : 'อัปโหลดภาพปก'}</span>
                   <input
                     type="file"
-                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.jfif,.png,.webp"
                     disabled={uploading}
                     onChange={async (e) => {
                       const input = e.target;
@@ -459,7 +459,7 @@ export const AdminNewsView: React.FC<{
 
           <div className="space-y-2">
             <label className="block text-xs font-semibold text-slate-700">
-              รูปภาพประกอบเพิ่มเติม ({form.galleryUrls.length} รูป)
+              รูปภาพประกอบเพิ่มเติม ({form.galleryUrls.length}/30 รูป)
             </label>
             <label className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-xs font-semibold rounded-lg cursor-pointer">
               <ImagePlus className="w-3.5 h-3.5" />
@@ -473,21 +473,38 @@ export const AdminNewsView: React.FC<{
               <input
                 type="file"
                 multiple
-                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.jfif,.png,.webp"
                 disabled={uploading}
                 onChange={async (e) => {
                   const input = e.target;
-                  const files = Array.from(input.files || []);
-                  if (!files.length) return;
+                  const selected = Array.from(input.files || []);
+                  if (!selected.length) return;
+                  const slotsLeft = Math.max(0, 30 - form.galleryUrls.length);
+                  if (slotsLeft === 0) {
+                    setErrMsg('แนบรูปภาพประกอบข่าวได้สูงสุด 30 รูป');
+                    input.value = '';
+                    return;
+                  }
+                  const files = selected.slice(0, slotsLeft);
+                  if (selected.length > slotsLeft) {
+                    setErrMsg(`เลือกเกินโควตา ระบบจะอัปโหลด ${slotsLeft} รูปแรกตามขีดจำกัดสูงสุด 30 รูป`);
+                  } else {
+                    setErrMsg('');
+                  }
                   setUploading(true);
                   setMultiUploadPct(0);
-                  setErrMsg('');
                   try {
-                    const res = await uploadAdminMultipleFiles(files, (pct) => setMultiUploadPct(pct));
-                    setForm((prev) => ({
-                      ...prev,
-                      galleryUrls: [...prev.galleryUrls, ...res.files.map((x) => x.url)],
-                    }));
+                    await uploadAdminMultipleFiles(
+                      files,
+                      (pct) => setMultiUploadPct(pct),
+                      (uploaded) => {
+                        setForm((prev) =>
+                          prev.galleryUrls.length < 30
+                            ? { ...prev, galleryUrls: [...prev.galleryUrls, uploaded.url] }
+                            : prev
+                        );
+                      }
+                    );
                   } catch (err) {
                     setErrMsg(extractErrorMessage(err));
                   } finally {
@@ -563,7 +580,7 @@ export const AdminNewsView: React.FC<{
                 </span>
                 <input
                   type="file"
-                  accept="video/mp4,video/quicktime,video/x-msvideo,video/webm,video/*,.mp4,.mov,.avi,.webm"
+                  accept="video/mp4,video/quicktime,video/x-msvideo,video/webm,video/*,.mp4,.m4v,.mov,.avi,.webm"
                   disabled={uploading || videoUploadPct !== null}
                   onChange={async (e) => {
                     const input = e.target;
@@ -957,7 +974,7 @@ export const AdminActivitiesView: React.FC<{
 
           <div className="space-y-2">
             <label className="block text-xs font-semibold text-slate-700">
-              รูปภาพ Gallery ({form.galleryUrls.length} รูป)
+              รูปภาพ Gallery ({form.galleryUrls.length}/30 รูป)
             </label>
             <label className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-xs font-semibold rounded-lg cursor-pointer">
               <ImagePlus className="w-3.5 h-3.5" />
@@ -971,21 +988,38 @@ export const AdminActivitiesView: React.FC<{
               <input
                 type="file"
                 multiple
-                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.jfif,.png,.webp"
                 disabled={uploading}
                 onChange={async (e) => {
                   const input = e.target;
-                  const files = Array.from(input.files || []);
-                  if (!files.length) return;
+                  const selected = Array.from(input.files || []);
+                  if (!selected.length) return;
+                  const slotsLeft = Math.max(0, 30 - form.galleryUrls.length);
+                  if (slotsLeft === 0) {
+                    setErrMsg('แนบรูปภาพกิจกรรมได้สูงสุด 30 รูป');
+                    input.value = '';
+                    return;
+                  }
+                  const files = selected.slice(0, slotsLeft);
+                  if (selected.length > slotsLeft) {
+                    setErrMsg(`เลือกเกินโควตา ระบบจะอัปโหลด ${slotsLeft} รูปแรกตามขีดจำกัดสูงสุด 30 รูป`);
+                  } else {
+                    setErrMsg('');
+                  }
                   setUploading(true);
                   setMultiUploadPct(0);
-                  setErrMsg('');
                   try {
-                    const res = await uploadAdminMultipleFiles(files, (pct) => setMultiUploadPct(pct));
-                    setForm((prev) => ({
-                      ...prev,
-                      galleryUrls: [...prev.galleryUrls, ...res.files.map((x) => x.url)],
-                    }));
+                    await uploadAdminMultipleFiles(
+                      files,
+                      (pct) => setMultiUploadPct(pct),
+                      (uploaded) => {
+                        setForm((prev) =>
+                          prev.galleryUrls.length < 30
+                            ? { ...prev, galleryUrls: [...prev.galleryUrls, uploaded.url] }
+                            : prev
+                        );
+                      }
+                    );
                   } catch (err) {
                     setErrMsg(extractErrorMessage(err));
                   } finally {
@@ -1033,7 +1067,7 @@ export const AdminActivitiesView: React.FC<{
           {/* Videos section */}
           <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
             <label className="block text-xs font-bold text-[#0B1F3A]">
-              วิดีโอกิจกรรม ({form.videoUrls.length} วิดีโอ)
+              วิดีโอกิจกรรม ({form.videoUrls.length}/10 วิดีโอ)
             </label>
             <div className="flex flex-col sm:flex-row gap-2">
               <label className="inline-flex items-center justify-center gap-2 px-3.5 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold rounded-lg cursor-pointer shrink-0">
@@ -1043,17 +1077,26 @@ export const AdminActivitiesView: React.FC<{
                 </span>
                 <input
                   type="file"
-                  accept="video/mp4,video/quicktime,video/x-msvideo,video/webm,video/*,.mp4,.mov,.avi,.webm"
-                  disabled={uploading || videoUploadPct !== null}
+                  accept="video/mp4,video/quicktime,video/x-msvideo,video/webm,video/*,.mp4,.m4v,.mov,.avi,.webm"
+                  disabled={uploading || videoUploadPct !== null || form.videoUrls.length >= 10}
                   onChange={async (e) => {
                     const input = e.target;
                     const f = input.files?.[0];
                     if (!f) return;
+                    if (form.videoUrls.length >= 10) {
+                      setErrMsg('แนบวิดีโอกิจกรรมได้สูงสุด 10 วิดีโอ');
+                      input.value = '';
+                      return;
+                    }
                     setErrMsg('');
                     setVideoUploadPct(0);
                     try {
                       const up = await uploadAdminFileWithProgress(f, (pct) => setVideoUploadPct(pct));
-                      setForm((prev) => ({ ...prev, videoUrls: [...prev.videoUrls, up.url] }));
+                      setForm((prev) =>
+                        prev.videoUrls.length < 10
+                          ? { ...prev, videoUrls: [...prev.videoUrls, up.url] }
+                          : prev
+                      );
                     } catch (err) {
                       setErrMsg(extractErrorMessage(err));
                     } finally {
@@ -1369,7 +1412,7 @@ export const AdminAnnualEventsView: React.FC<{
                   <span>{uploading ? 'กำลังอัปโหลด...' : form.imageUrl ? 'เปลี่ยนรูปภาพ' : 'แนบรูปภาพ'}</span>
                   <input
                     type="file"
-                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.jfif,.png,.webp"
                     disabled={uploading}
                     onChange={async (e) => {
                       const input = e.target;
@@ -1459,9 +1502,15 @@ export const AdminAnnualEventsView: React.FC<{
             />
             <span>ปักหมุดกิจกรรมสำคัญไว้ด้านบน</span>
           </label>
+          {errMsg && (
+            <div className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs font-medium">
+              {errMsg}
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
             <button
               type="button"
+              disabled={saving || uploading}
               onClick={() => setModalOpen(false)}
               className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
             >
@@ -1855,6 +1904,8 @@ interface StagedImageItem {
   allowDownload: boolean;
   isCover: boolean;
   progress: number;
+  status: 'pending' | 'uploading' | 'done' | 'error';
+  error?: string;
 }
 
 export const AdminGalleryView: React.FC<{
@@ -1912,12 +1963,20 @@ export const AdminGalleryView: React.FC<{
     setErrMsg('');
     const valid: StagedImageItem[] = [];
     for (const file of files) {
-      if (!/\.(jpg|jpeg|png|webp)$/i.test(file.name)) {
+      const cleanMime = (file.type || '').trim().toLowerCase().split(';')[0];
+      const isSupportedImg =
+        /\.(jpg|jpeg|jfif|png|webp)$/i.test(file.name) ||
+        (cleanMime.startsWith('image/') && !cleanMime.includes('svg'));
+      if (!isSupportedImg) {
         setErrMsg('ข้ามไฟล์ที่ไม่ใช่รูปภาพ JPG, JPEG, PNG หรือ WEBP');
         continue;
       }
-      if (file.size > 25 * 1024 * 1024) {
-        setErrMsg(`ไฟล์ ${file.name} มีขนาดเกิน 25MB`);
+      if (file.size <= 0) {
+        setErrMsg(`ไฟล์ ${file.name} ว่างเปล่าหรือไม่สามารถอ่านข้อมูลได้`);
+        continue;
+      }
+      if (file.size > 100 * 1024 * 1024) {
+        setErrMsg(`ไฟล์ ${file.name} มีขนาดเกิน 100MB`);
         continue;
       }
       const previewUrl = URL.createObjectURL(file);
@@ -1926,7 +1985,7 @@ export const AdminGalleryView: React.FC<{
         localId: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         file,
         previewUrl,
-        title: file.name.replace(/\.[^.]+$/, ''),
+        title: file.name.replace(/\.[^.]+$/, '') || 'ภาพกิจกรรมมูลนิธิ',
         description: '',
         category: uploadCat,
         eventDate: uploadEventDate,
@@ -1934,6 +1993,7 @@ export const AdminGalleryView: React.FC<{
         allowDownload: true,
         isCover: false,
         progress: 0,
+        status: 'pending',
       });
     }
     if (valid.length > 0) {
@@ -1965,58 +2025,104 @@ export const AdminGalleryView: React.FC<{
     setUploading(true);
     setOverallPct(0);
     setErrMsg('');
+    const succeededRows: GalleryBatchUploadRow[] = [];
+    const succeededIds = new Set<string>();
+    const failures: string[] = [];
+
     try {
-      const rows: GalleryBatchUploadRow[] = [];
       for (let i = 0; i < stagedItems.length; i++) {
         const item = stagedItems[i];
-        let thumbnailUrl = '';
-        let resolution = '';
-
+        setStagedItems((prev) =>
+          prev.map((x) =>
+            x.localId === item.localId ? { ...x, status: 'uploading', error: undefined, progress: 0 } : x
+          )
+        );
         try {
-          const thumbMeta = await generateImageThumbnailFile(item.file, 480);
-          if (thumbMeta) {
-            resolution = thumbMeta.resolution;
-            const upThumb = await uploadAdminFile(thumbMeta.thumbFile);
-            thumbnailUrl = upThumb.url;
+          let thumbnailUrl = '';
+          let resolution = '';
+
+          try {
+            const thumbMeta = await generateImageThumbnailFile(item.file, 480);
+            if (thumbMeta) {
+              resolution = thumbMeta.resolution;
+              const upThumb = await uploadAdminFile(thumbMeta.thumbFile);
+              thumbnailUrl = upThumb.url;
+            }
+          } catch {
+            // Non-fatal: fallback to main uploaded image URL
           }
-        } catch {
-          // Non-fatal: fallback to main uploaded image URL
-        }
 
-        const upMain = await uploadAdminFileWithProgress(item.file, (pct) => {
+          const upMain = await uploadAdminFileWithProgress(item.file, (pct) => {
+            setStagedItems((prev) =>
+              prev.map((x) => (x.localId === item.localId ? { ...x, progress: pct } : x))
+            );
+            const totalPct = Math.round(((i + pct / 100) / stagedItems.length) * 100);
+            setOverallPct(totalPct);
+          });
+
+          succeededRows.push({
+            title: item.title,
+            description: item.description,
+            category: item.category,
+            eventDate: item.eventDate,
+            albumId: item.albumId,
+            allowDownload: item.allowDownload,
+            isCover: item.isCover,
+            imageUrl: upMain.url,
+            thumbnailUrl: thumbnailUrl || upMain.url,
+            fileSize: upMain.size || item.file.size,
+            fileName: upMain.filename || item.file.name,
+            mimeType: upMain.mimeType || item.file.type,
+            resolution,
+          });
+          succeededIds.add(item.localId);
           setStagedItems((prev) =>
-            prev.map((x) => (x.localId === item.localId ? { ...x, progress: pct } : x))
+            prev.map((x) => (x.localId === item.localId ? { ...x, status: 'done', progress: 100 } : x))
           );
-          const totalPct = Math.round(((i + pct / 100) / stagedItems.length) * 100);
-          setOverallPct(totalPct);
-        });
-
-        rows.push({
-          title: item.title,
-          description: item.description,
-          category: item.category,
-          eventDate: item.eventDate,
-          albumId: item.albumId,
-          allowDownload: item.allowDownload,
-          isCover: item.isCover,
-          imageUrl: upMain.url,
-          thumbnailUrl: thumbnailUrl || upMain.url,
-          fileSize: upMain.size || item.file.size,
-          fileName: upMain.filename || item.file.name,
-          mimeType: upMain.mimeType || item.file.type,
-          resolution,
-        });
+        } catch (itemErr) {
+          const reason = extractErrorMessage(itemErr);
+          failures.push(`${item.file.name}: ${reason}`);
+          setStagedItems((prev) =>
+            prev.map((x) =>
+              x.localId === item.localId ? { ...x, status: 'error', error: reason } : x
+            )
+          );
+        }
       }
 
-      const firstAlbumId = rows.find((r) => r.albumId)?.albumId;
-      const targetAlbum = firstAlbumId
-        ? state.photoAlbums.find((a) => a.id === firstAlbumId) || null
-        : null;
+      if (succeededRows.length > 0) {
+        const firstAlbumId = succeededRows.find((r) => r.albumId)?.albumId;
+        const targetAlbum = firstAlbumId
+          ? state.photoAlbums.find((a) => a.id === firstAlbumId) || null
+          : null;
 
-      await addGalleryItemsTx(actor, rows, targetAlbum);
-      clearStagedQueue();
+        await addGalleryItemsTx(actor, succeededRows, targetAlbum);
+
+        // Remove saved items from queue cleanly; keep only failed items for one-click retry
+        setStagedItems((prev) => {
+          const remaining: StagedImageItem[] = [];
+          for (const item of prev) {
+            if (succeededIds.has(item.localId)) {
+              URL.revokeObjectURL(item.previewUrl);
+              stagedUrlsRef.current.delete(item.previewUrl);
+            } else {
+              remaining.push(item);
+            }
+          }
+          return remaining;
+        });
+
+        await onRefresh();
+      }
+
       setOverallPct(100);
-      await onRefresh();
+      if (failures.length > 0) {
+        setErrMsg(
+          succeededRows.length > 0
+            ? `บันทึกสำเร็จแล้ว ${succeededRows.length} รูป แต่มี ${failures.length} รูปที่ไม่สำเร็จ กรุณากดอัปโหลดใหม่อีกครั้ง`
+            : failures[0]
+        );
+      }
     } catch (err) {
       setErrMsg(extractErrorMessage(err));
     } finally {
@@ -2284,12 +2390,12 @@ export const AdminGalleryView: React.FC<{
             ลากไฟล์รูปภาพหลายไฟล์มาวางที่นี่ หรือคลิกเพื่อเลือกรูปภาพ (แสดงตัวอย่างก่อนบันทึก)
           </p>
           <p className="text-xs text-slate-500 mt-1">
-            รองรับ JPG, JPEG, PNG, WEBP สูงสุด 25MB ต่อไฟล์ · สร้าง Thumbnail อัตโนมัติ
+            รองรับ JPG, JPEG, PNG, WEBP สูงสุด 100MB ต่อไฟล์ · สร้าง Thumbnail อัตโนมัติ
           </p>
           <input
             type="file"
             multiple
-            accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+            accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.jfif,.png,.webp"
             disabled={uploading}
             onChange={(e) => {
               const input = e.target;
@@ -2351,7 +2457,9 @@ export const AdminGalleryView: React.FC<{
               {stagedItems.map((s) => (
                 <div
                   key={s.localId}
-                  className="bg-white border border-slate-200 rounded-xl p-3.5 flex gap-3.5 items-start"
+                  className={`bg-white border rounded-xl p-3.5 flex gap-3.5 items-start ${
+                    s.status === 'error' ? 'border-red-300 bg-red-50/30' : 'border-slate-200'
+                  }`}
                 >
                   <div className="w-24 shrink-0 space-y-1.5">
                     <img
@@ -2366,6 +2474,9 @@ export const AdminGalleryView: React.FC<{
                       <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
                         <div className="h-full bg-emerald-600" style={{ width: `${s.progress}%` }} />
                       </div>
+                    )}
+                    {s.status === 'error' && s.error && (
+                      <p className="text-[11px] text-red-700 leading-tight break-words">{s.error}</p>
                     )}
                   </div>
 
