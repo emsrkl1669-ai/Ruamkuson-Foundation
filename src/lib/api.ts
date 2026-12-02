@@ -32,6 +32,55 @@ export function extractErrorMessage(
   return err.message || fallback;
 }
 
+export function formatFirebaseAuthError(
+  err: unknown,
+  fallback = 'ไม่สามารถเข้าสู่ระบบได้ กรุณาลองใหม่อีกครั้ง'
+): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const msg = extractErrorMessage(err, fallback);
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+
+  if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+    return `โดเมนปัจจุบัน (${host || 'unknown'}) ยังไม่ได้รับอนุญาตให้ใช้ Google Sign-In ใน Firebase Auth (auth/unauthorized-domain) กรุณาเพิ่มโดเมนนี้ใน Firebase Console → Authentication → Settings → Authorized domains หรือเข้าสู่ระบบด้วยอีเมลและรหัสผ่าน`;
+  }
+  if (code === 'auth/popup-blocked' || msg.includes('auth/popup-blocked')) {
+    return 'เบราว์เซอร์บล็อกหน้าต่างเข้าสู่ระบบ (Popup) กรุณาอนุญาตป๊อปอัปสำหรับเว็บไซต์นี้แล้วลองอีกครั้ง';
+  }
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    msg.includes('auth/popup-closed-by-user')
+  ) {
+    return 'ยกเลิกการเข้าสู่ระบบด้วย Google Account';
+  }
+  if (code === 'auth/operation-not-allowed' || msg.includes('auth/operation-not-allowed')) {
+    return 'ระบบเข้าสู่ระบบด้วยอีเมลและรหัสผ่านยังไม่ได้เปิดใช้งานใน Firebase Console (Authentication → Sign-in method → เปิดใช้งาน Email/Password)';
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return 'อีเมลหรือรหัสผ่านไม่ถูกต้อง';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'รูปแบบอีเมลไม่ถูกต้อง';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'มีการพยายามเข้าสู่ระบบหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่อีกครั้ง';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'ไม่สามารถเชื่อมต่อระบบยืนยันตัวตนได้ กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ต';
+  }
+  if (code === 'auth/user-disabled') {
+    return 'บัญชีผู้ใช้นี้ถูกระงับการใช้งานในระบบยืนยันตัวตน';
+  }
+  return msg;
+}
+
 async function uploadFormData<T>(
   url: string,
   formData: FormData,

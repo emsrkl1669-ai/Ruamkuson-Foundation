@@ -679,79 +679,87 @@ export function subscribeAdminCollections(
 
 // Force Cache Refresh straight from Firestore Server
 export async function refreshPublicFromServer(): Promise<PublicAppState> {
-  try {
-    const [
-      settingsSnap,
-      metricsSnap,
-      execSnap,
-      staffSnap,
-      rescueSnap,
-      newsSnap,
-      actSnap,
-      evtSnap,
-      albSnap,
-      galSnap,
-      medSnap,
-      statsSnap,
-      pubDonSnap,
-    ] = await Promise.all([
-      getDocFromServer(doc(db, 'site_settings', 'main')),
-      getDocFromServer(doc(db, 'site_metrics', 'visitors')),
-      getDocsFromServer(query(collection(db, 'executives'), orderBy('sortOrder', 'asc'))),
-      getDocsFromServer(query(collection(db, 'staff_members'), orderBy('sortOrder', 'asc'))),
-      getDocsFromServer(query(collection(db, 'rescue_personnel'), orderBy('sortOrder', 'asc'))),
+  const track = async <T>(path: string, fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (err) {
+      await logSystemError('cache_refresh', 'refreshPublicFromServer', path, err);
+      handleFirestoreError(err, OperationType.GET, path);
+    }
+  };
+
+  const [
+    settingsSnap,
+    metricsSnap,
+    execSnap,
+    staffSnap,
+    rescueSnap,
+    newsSnap,
+    actSnap,
+    evtSnap,
+    albSnap,
+    galSnap,
+    medSnap,
+    statsSnap,
+    pubDonSnap,
+  ] = await Promise.all([
+    track('site_settings/main', () => getDocFromServer(doc(db, 'site_settings', 'main'))),
+    track('site_metrics/visitors', () => getDocFromServer(doc(db, 'site_metrics', 'visitors'))),
+    track('executives', () => getDocsFromServer(query(collection(db, 'executives'), orderBy('sortOrder', 'asc')))),
+    track('staff_members', () => getDocsFromServer(query(collection(db, 'staff_members'), orderBy('sortOrder', 'asc')))),
+    track('rescue_personnel', () => getDocsFromServer(query(collection(db, 'rescue_personnel'), orderBy('sortOrder', 'asc')))),
+    track('news', () =>
       getDocsFromServer(
         query(
           collection(db, 'news'),
           where('isPublished', '==', true),
           where('isApproved', '==', true)
         )
-      ),
-      getDocsFromServer(collection(db, 'activities')),
-      getDocsFromServer(collection(db, 'annual_events')),
-      getDocsFromServer(collection(db, 'photo_albums')),
-      getDocsFromServer(collection(db, 'gallery')),
-      getDocsFromServer(collection(db, 'media_files')),
-      getDocsFromServer(collection(db, 'monthly_stats')),
-      getDocsFromServer(query(collection(db, 'public_donations'), where('status', '==', 'verified'))),
-    ]);
+      )
+    ),
+    track('activities', () => getDocsFromServer(collection(db, 'activities'))),
+    track('annual_events', () => getDocsFromServer(collection(db, 'annual_events'))),
+    track('photo_albums', () => getDocsFromServer(collection(db, 'photo_albums'))),
+    track('gallery', () => getDocsFromServer(collection(db, 'gallery'))),
+    track('media_files', () => getDocsFromServer(collection(db, 'media_files'))),
+    track('monthly_stats', () => getDocsFromServer(collection(db, 'monthly_stats'))),
+    track('public_donations', () =>
+      getDocsFromServer(query(collection(db, 'public_donations'), where('status', '==', 'verified')))
+    ),
+  ]);
 
-    return {
-      settings: settingsSnap.exists()
-        ? buildSettingsPayload(settingsSnap.data() as SiteSettings)
-        : DEFAULT_SETTINGS,
-      executives: !execSnap.empty ? execSnap.docs.map((d) => d.data() as Executive) : INITIAL_EXECUTIVES,
-      staff: !staffSnap.empty ? staffSnap.docs.map((d) => d.data() as StaffMember) : INITIAL_STAFF,
-      rescuePersonnel: !rescueSnap.empty ? rescueSnap.docs.map((d) => d.data() as RescuePersonnel) : INITIAL_RESCUE,
-      news: newsSnap.docs.map((d) => d.data() as NewsItem).sort((a, b) => b.publishedAt.localeCompare(a.publishedAt)),
-      activities: !actSnap.empty
-        ? actSnap.docs.map((d) => d.data() as ActivityItem).sort((a, b) => b.eventDate.localeCompare(a.eventDate))
-        : INITIAL_ACTIVITIES,
-      annualEvents: evtSnap.docs.map((d) => d.data() as AnnualEvent).sort((a, b) => a.eventDate.localeCompare(b.eventDate)),
-      donations: pubDonSnap.docs
-        .map((d) => ({ ...(d.data() as DonationRecord), slipUrl: '', note: '' }))
-        .sort((a, b) => b.donatedAt.localeCompare(a.donatedAt)),
-      photoAlbums: !albSnap.empty
-        ? albSnap.docs.map((d) => d.data() as PhotoAlbum).sort((a, b) => b.eventDate.localeCompare(a.eventDate))
-        : INITIAL_PHOTO_ALBUMS,
-      gallery: !galSnap.empty
-        ? galSnap.docs.map((d) => d.data() as GalleryItem).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))
-        : INITIAL_GALLERY,
-      mediaFiles: !medSnap.empty
-        ? medSnap.docs.map((d) => d.data() as MediaFile).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))
-        : INITIAL_MEDIA_FILES,
-      monthlyStats: !statsSnap.empty
-        ? statsSnap.docs
-            .map((d) => d.data() as MonthlyStat)
-            .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
-        : INITIAL_MONTHLY_STATS,
-      visitorCount: metricsSnap.exists() ? Number(metricsSnap.data().visitorCount) || 0 : 0,
-      lastUpdatedAt: new Date().toISOString(),
-    };
-  } catch (err) {
-    await logSystemError('cache_refresh', 'refreshPublicFromServer', 'site_settings/main', err);
-    handleFirestoreError(err, OperationType.GET, 'site_settings/main');
-  }
+  return {
+    settings: settingsSnap.exists()
+      ? buildSettingsPayload(settingsSnap.data() as SiteSettings)
+      : DEFAULT_SETTINGS,
+    executives: !execSnap.empty ? execSnap.docs.map((d) => d.data() as Executive) : INITIAL_EXECUTIVES,
+    staff: !staffSnap.empty ? staffSnap.docs.map((d) => d.data() as StaffMember) : INITIAL_STAFF,
+    rescuePersonnel: !rescueSnap.empty ? rescueSnap.docs.map((d) => d.data() as RescuePersonnel) : INITIAL_RESCUE,
+    news: newsSnap.docs.map((d) => d.data() as NewsItem).sort((a, b) => b.publishedAt.localeCompare(a.publishedAt)),
+    activities: !actSnap.empty
+      ? actSnap.docs.map((d) => d.data() as ActivityItem).sort((a, b) => b.eventDate.localeCompare(a.eventDate))
+      : INITIAL_ACTIVITIES,
+    annualEvents: evtSnap.docs.map((d) => d.data() as AnnualEvent).sort((a, b) => a.eventDate.localeCompare(b.eventDate)),
+    donations: pubDonSnap.docs
+      .map((d) => ({ ...(d.data() as DonationRecord), slipUrl: '', note: '' }))
+      .sort((a, b) => b.donatedAt.localeCompare(a.donatedAt)),
+    photoAlbums: !albSnap.empty
+      ? albSnap.docs.map((d) => d.data() as PhotoAlbum).sort((a, b) => b.eventDate.localeCompare(a.eventDate))
+      : INITIAL_PHOTO_ALBUMS,
+    gallery: !galSnap.empty
+      ? galSnap.docs.map((d) => d.data() as GalleryItem).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))
+      : INITIAL_GALLERY,
+    mediaFiles: !medSnap.empty
+      ? medSnap.docs.map((d) => d.data() as MediaFile).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))
+      : INITIAL_MEDIA_FILES,
+    monthlyStats: !statsSnap.empty
+      ? statsSnap.docs
+          .map((d) => d.data() as MonthlyStat)
+          .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+      : INITIAL_MONTHLY_STATS,
+    visitorCount: metricsSnap.exists() ? Number(metricsSnap.data().visitorCount) || 0 : 0,
+    lastUpdatedAt: new Date().toISOString(),
+  };
 }
 
 export async function refreshAdminFromServer(role: AdminRole): Promise<AdminPrivateSlices> {

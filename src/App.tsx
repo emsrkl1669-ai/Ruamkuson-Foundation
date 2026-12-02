@@ -1,5 +1,13 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import type {
   PublicAppState,
   AdminAppState,
@@ -7,7 +15,7 @@ import type {
   AdminSectionId,
 } from './types';
 import { auth, googleAuthProvider } from './lib/firebase';
-import { extractErrorMessage } from './lib/api';
+import { extractErrorMessage, formatFirebaseAuthError } from './lib/api';
 import {
   type ActiveAdminContext,
   type AdminPrivateSlices,
@@ -117,8 +125,10 @@ function AppContent() {
   const [authLoading, setAuthLoading] = useState(true);
   const [actor, setActor] = useState<ActiveAdminContext | null>(null);
   const [authDeniedEmail, setAuthDeniedEmail] = useState<string | null>(null);
+  const [authNeedsVerification, setAuthNeedsVerification] = useState(false);
   const [authActionBusy, setAuthActionBusy] = useState(false);
   const [authErrorMsg, setAuthErrorMsg] = useState('');
+  const [authInfoMsg, setAuthInfoMsg] = useState('');
 
   const [mode, setMode] = useState<'public' | 'admin'>('public');
   const [activePage, setActivePage] = useState<PublicPageId>('home');
@@ -171,10 +181,21 @@ function AppContent() {
         setActor(null);
         setAdminPrivate({});
         setAuthDeniedEmail(null);
+        setAuthNeedsVerification(false);
         setAuthLoading(false);
         return;
       }
 
+      if (user.email && !user.emailVerified) {
+        setActor(null);
+        setAdminPrivate({});
+        setAuthDeniedEmail(null);
+        setAuthNeedsVerification(true);
+        setAuthLoading(false);
+        return;
+      }
+
+      setAuthNeedsVerification(false);
       setAuthLoading(true);
       try {
         const resolved = await resolveAdminContext(user);
@@ -183,9 +204,10 @@ function AppContent() {
         if (!resolved) {
           setActor(null);
           setAdminPrivate({});
-          setAuthDeniedEmail(user.email || 'บัญชี Google นี้');
+          setAuthDeniedEmail(user.email || 'บัญชีนี้');
         } else {
           setAuthDeniedEmail(null);
+          setAuthInfoMsg('');
           setActor(resolved);
           if (resolved.role === 'Super Admin') {
             await ensureFirestoreSeeded(resolved);
@@ -286,11 +308,97 @@ function AppContent() {
   const handleGoogleSignIn = useCallback(async () => {
     setAuthActionBusy(true);
     setAuthErrorMsg('');
+    setAuthInfoMsg('');
     try {
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err) {
-      const msg = extractErrorMessage(err, 'ไม่สามารถเข้าสู่ระบบด้วย Google Account ได้');
-      setAuthErrorMsg(msg);
+      setAuthErrorMsg(formatFirebaseAuthError(err, 'ไม่สามารถเข้าสู่ระบบด้วย Google Account ได้'));
+    } finally {
+      setAuthActionBusy(false);
+    }
+  }, []);
+
+  const handleEmailPasswordSignIn = useCallback(async (email: string, password: string) => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !password) {
+      setAuthErrorMsg('กรุณากรอกอีเมลและรหัสผ่านให้ครบถ้วน');
+      return;
+    }
+    setAuthActionBusy(true);
+    setAuthErrorMsg('');
+    setAuthInfoMsg('');
+    try {
+      await signInWithEmailAndPassword(auth, cleanEmail, password);
+    } catch (err) {
+      setAuthErrorMsg(formatFirebaseAuthError(err, 'ไม่สามารถเข้าสู่ระบบด้วยอีเมลและรหัสผ่านได้'));
+    } finally {
+      setAuthActionBusy(false);
+    }
+  }, []);
+
+  const handleSendPasswordReset = useCallback(async (email: string) => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setAuthErrorMsg('กรุณากรอกอีเมลของคุณในช่องอีเมลก่อนกดลืมรหัสผ่าน');
+      return;
+    }
+    setAuthActionBusy(true);
+    setAuthErrorMsg('');
+    setAuthInfoMsg('');
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      setAuthInfoMsg(`ส่งลิงก์ตั้งรหัสผ่านใหม่ไปยังอีเมล ${cleanEmail} แล้ว กรุณาตรวจสอบกล่องจดหมายหรือโฟลเดอร์สแปม`);
+    } catch (err) {
+      setAuthErrorMsg(formatFirebaseAuthError(err, 'ไม่สามารถส่งลิงก์ตั้งรหัสผ่านใหม่ได้'));
+    } finally {
+      setAuthActionBusy(false);
+    }
+  }, []);
+
+  const handleSendVerificationEmail = useCallback(async () => {
+    const user = auth.currentUser;
+    if (!user) return;
+    setAuthActionBusy(true);
+    setAuthErrorMsg('');
+    setAuthInfoMsg('');
+    try {
+      await sendEmailVerification(user);
+      setAuthInfoMsg(`ส่งลิงก์ยืนยันอีเมลไปยัง ${user.email} แล้ว กรุณากดยืนยันในอีเมลแล้วกดปุ่ม "ยืนยันแล้ว · ตรวจสอบอีกครั้ง"`);
+    } catch (err) {
+      setAuthErrorMsg(formatFirebaseAuthError(err, 'ไม่สามารถส่งลิงก์ยืนยันอีเมลได้'));
+    } finally {
+      setAuthActionBusy(false);
+    }
+  }, []);
+
+  const handleReloadAuthUser = useCallback(async () => {
+    const user = auth.currentUser;
+    if (!user) return;
+    setAuthActionBusy(true);
+    setAuthErrorMsg('');
+    try {
+      await user.reload();
+      await user.getIdToken(true);
+      const freshUser = auth.currentUser;
+      if (freshUser && freshUser.emailVerified) {
+        setAuthNeedsVerification(false);
+        const resolved = await resolveAdminContext(freshUser);
+        if (!resolved) {
+          setActor(null);
+          setAuthDeniedEmail(freshUser.email || 'บัญชีนี้');
+        } else {
+          setAuthDeniedEmail(null);
+          setAuthInfoMsg('');
+          setActor(resolved);
+          if (resolved.role === 'Super Admin') {
+            await ensureFirestoreSeeded(resolved);
+          }
+        }
+      } else {
+        setAuthErrorMsg('ยังตรวจไม่พบการยืนยันอีเมล กรุณากดลิงก์ในอีเมลของคุณก่อนลองอีกครั้ง');
+      }
+    } catch (err) {
+      setAuthErrorMsg(formatFirebaseAuthError(err, 'ไม่สามารถตรวจสอบสถานะบัญชีได้'));
     } finally {
       setAuthActionBusy(false);
     }
@@ -301,6 +409,9 @@ function AppContent() {
     setActor(null);
     setAdminPrivate({});
     setAuthDeniedEmail(null);
+    setAuthNeedsVerification(false);
+    setAuthErrorMsg('');
+    setAuthInfoMsg('');
     setMode('public');
   }, []);
 
@@ -319,14 +430,20 @@ function AppContent() {
         authLoading={authLoading}
         actor={actor}
         authDeniedEmail={authDeniedEmail}
+        authNeedsVerification={authNeedsVerification}
         authActionBusy={authActionBusy}
         authErrorMsg={authErrorMsg}
+        authInfoMsg={authInfoMsg}
         adminState={adminState}
         activeSection={adminSection}
         realtimeConnected={realtimeConnected}
         cacheRefreshing={cacheRefreshing}
         onChangeSection={setAdminSection}
         onGoogleSignIn={handleGoogleSignIn}
+        onEmailPasswordSignIn={handleEmailPasswordSignIn}
+        onSendPasswordReset={handleSendPasswordReset}
+        onSendVerificationEmail={handleSendVerificationEmail}
+        onReloadAuthUser={handleReloadAuthUser}
         onLogout={handleLogout}
         onCacheRefresh={handleCacheRefresh}
         onBackToPublic={() => setMode('public')}
