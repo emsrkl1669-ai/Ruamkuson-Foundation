@@ -44,13 +44,15 @@ async function requireFirebaseAdminToken(
 ): Promise<void> {
   const token = extractBearer(req);
   if (!token) {
-    res.status(401).json({ error: 'กรุณาเข้าสู่ระบบผู้ดูแลระบบด้วย Google Account' });
+    res.status(401).json({ error: 'กรุณาเข้าสู่ระบบผู้ดูแลระบบก่อนดำเนินการ' });
     return;
   }
   try {
     const decoded = await getAuth().verifyIdToken(token);
     if (!decoded.email || decoded.email_verified !== true) {
-      res.status(403).json({ error: 'อีเมลยังไม่ได้รับการยืนยัน' });
+      res.status(403).json({
+        error: 'บัญชีผู้ใช้นี้ยังไม่ได้ยืนยันอีเมล กรุณายืนยันอีเมลหรือเข้าสู่ระบบด้วย Google Account',
+      });
       return;
     }
     req.firebaseUser = decoded;
@@ -61,13 +63,6 @@ async function requireFirebaseAdminToken(
 }
 
 const PUBLIC_IMAGE_PDF_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.pdf']);
-const PUBLIC_IMAGE_PDF_MIME = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'application/pdf',
-]);
-
 const ADMIN_MEDIA_EXT = new Set([
   '.jpg',
   '.jpeg',
@@ -79,19 +74,39 @@ const ADMIN_MEDIA_EXT = new Set([
   '.avi',
   '.webm',
 ]);
-const ADMIN_MEDIA_MIME = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'application/pdf',
-  'video/mp4',
-  'video/quicktime',
-  'video/x-msvideo',
-  'video/avi',
-  'video/msvideo',
-  'video/webm',
-  'application/octet-stream', // Verified strictly by magic bytes after write
-]);
+
+const BLOCKED_MIME_PREFIXES = ['text/html', 'application/javascript', 'text/javascript', 'image/svg'];
+
+function isAllowedClientMime(mime: string | undefined, allowedTopTypes: ('image' | 'video' | 'pdf')[]): boolean {
+  const m = (mime || '').trim().toLowerCase();
+  if (!m || m === 'application/octet-stream' || m === 'binary/octet-stream') return true;
+  if (BLOCKED_MIME_PREFIXES.some((b) => m.startsWith(b))) return false;
+  if (allowedTopTypes.includes('image') && m.startsWith('image/')) return true;
+  if (allowedTopTypes.includes('video') && (m.startsWith('video/') || m === 'application/mp4')) return true;
+  if (allowedTopTypes.includes('pdf') && (m === 'application/pdf' || m === 'application/x-pdf')) return true;
+  return false;
+}
+
+const TMP_CHUNK_ROOT = path.resolve(PERSISTENT_UPLOAD_DIR, '.tmp_chunks');
+if (!fs.existsSync(TMP_CHUNK_ROOT)) {
+  fs.mkdirSync(TMP_CHUNK_ROOT, { recursive: true });
+}
+
+function cleanupStaleChunks(): void {
+  try {
+    const now = Date.now();
+    for (const entry of fs.readdirSync(TMP_CHUNK_ROOT)) {
+      const full = path.join(TMP_CHUNK_ROOT, entry);
+      const st = fs.statSync(full);
+      if (now - st.mtimeMs > 2 * 60 * 60 * 1000) {
+        fs.rmSync(full, { recursive: true, force: true });
+      }
+    }
+  } catch {
+    // ignore cleanup failures
+  }
+}
+cleanupStaleChunks();
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
@@ -110,7 +125,7 @@ const publicUpload = multer({
   limits: { fileSize: 15 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    if (PUBLIC_IMAGE_PDF_MIME.has(file.mimetype) && PUBLIC_IMAGE_PDF_EXT.has(ext)) {
+    if (PUBLIC_IMAGE_PDF_EXT.has(ext) && isAllowedClientMime(file.mimetype, ['image', 'pdf'])) {
       cb(null, true);
     } else {
       cb(new Error('อนุญาตเฉพาะไฟล์รูปภาพ (JPG, PNG, WEBP) และไฟล์ PDF ขนาดไม่เกิน 15MB'));
@@ -123,7 +138,7 @@ const adminMediaUpload = multer({
   limits: { fileSize: 250 * 1024 * 1024 }, // 250MB for Full HD / 4K videos
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    if (ADMIN_MEDIA_MIME.has(file.mimetype) && ADMIN_MEDIA_EXT.has(ext)) {
+    if (ADMIN_MEDIA_EXT.has(ext) && isAllowedClientMime(file.mimetype, ['image', 'video', 'pdf'])) {
       cb(null, true);
     } else {
       cb(
@@ -138,50 +153,79 @@ const adminMediaUpload = multer({
 const EICAR_SIG =
   'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
 
+function isImageMagicBytes(buf: Buffer): boolean {
+  if (buf.length < 8) return false;
+  // JPEG
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
+  // PNG
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return true;
+  }
+  // WEBP
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isVideoMagicBytes(buf: Buffer): boolean {
+  if (buf.length < 8) return false;
+  // MP4 / MOV (ISOBMFF) — check first 128 bytes for atom/box 4CC
+  const headAscii = buf.subarray(0, Math.min(128, buf.length)).toString('ascii');
+  if (
+    headAscii.includes('ftyp') ||
+    headAscii.includes('moov') ||
+    headAscii.includes('wide') ||
+    headAscii.includes('mdat') ||
+    headAscii.includes('free') ||
+    headAscii.includes('skip') ||
+    headAscii.includes('pnot')
+  ) {
+    return true;
+  }
+  // AVI (RIFF....AVI )
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'AVI '
+  ) {
+    return true;
+  }
+  // WEBM / Matroska (EBML header)
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return true;
+  }
+  return false;
+}
+
 function verifyMagicBytes(buf: Buffer, ext: string): boolean {
   if (buf.length < 8) return false;
   switch (ext) {
     case '.jpg':
     case '.jpeg':
-      return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
     case '.png':
-      return (
-        buf[0] === 0x89 &&
-        buf[1] === 0x50 &&
-        buf[2] === 0x4e &&
-        buf[3] === 0x47 &&
-        buf[4] === 0x0d &&
-        buf[5] === 0x0a &&
-        buf[6] === 0x1a &&
-        buf[7] === 0x0a
-      );
     case '.webp':
-      return (
-        buf.length >= 12 &&
-        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-        buf.subarray(8, 12).toString('ascii') === 'WEBP'
-      );
+      return isImageMagicBytes(buf);
     case '.pdf':
       return buf.subarray(0, 1024).toString('latin1').includes('%PDF-');
     case '.mp4':
-    case '.mov': {
-      const box = buf.subarray(4, 12).toString('ascii');
-      return (
-        box.includes('ftyp') ||
-        box.includes('moov') ||
-        box.includes('wide') ||
-        box.includes('mdat') ||
-        box.includes('free')
-      );
-    }
+    case '.mov':
     case '.avi':
-      return (
-        buf.length >= 12 &&
-        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-        buf.subarray(8, 12).toString('ascii') === 'AVI '
-      );
     case '.webm':
-      return buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+      return isVideoMagicBytes(buf);
     default:
       return false;
   }
@@ -225,7 +269,7 @@ function scanAndVerifyUploadedFile(filePath: string, originalName: string): { ok
       }
     }
 
-    // 4. Magic-byte format verification matching file extension
+    // 4. Magic-byte format verification matching file category
     if (!verifyMagicBytes(buf, ext)) {
       return { ok: false, reason: `รูปแบบเนื้อหาไฟล์ไม่ตรงกับนามสกุล ${ext}` };
     }
@@ -394,6 +438,186 @@ async function startServer(): Promise<void> {
     res.json({ files: accepted });
   });
 
+  // Chunked Admin Upload Endpoints (bypasses 32MB proxy payload cap for Full HD / 4K videos up to 250MB)
+  const CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
+  const MAX_ADMIN_UPLOAD_BYTES = 250 * 1024 * 1024;
+
+  app.post('/api/upload-chunk/init', requireFirebaseAdminToken, (req, res) => {
+    const filename = typeof req.body?.filename === 'string' ? req.body.filename.trim() : '';
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim() : '';
+    const totalSize = Number(req.body?.totalSize);
+
+    if (!filename) {
+      res.status(400).json({ error: 'ไม่พบชื่อไฟล์ที่ต้องการอัปโหลด' });
+      return;
+    }
+
+    const ext = path.extname(filename).toLowerCase();
+    if (!ADMIN_MEDIA_EXT.has(ext) || !isAllowedClientMime(mimeType, ['image', 'video', 'pdf'])) {
+      res.status(400).json({
+        error: 'อนุญาตเฉพาะรูปภาพ (JPG, PNG, WEBP), วิดีโอ (MP4, MOV, AVI, WEBM) และ PDF ขนาดไม่เกิน 250MB',
+      });
+      return;
+    }
+
+    if (!Number.isFinite(totalSize) || totalSize <= 0 || totalSize > MAX_ADMIN_UPLOAD_BYTES) {
+      res.status(400).json({ error: 'ขนาดไฟล์ไม่ถูกต้อง หรือมีขนาดเกิน 250MB' });
+      return;
+    }
+
+    cleanupStaleChunks();
+    const uploadId = crypto.randomUUID();
+    const sessionDir = path.resolve(TMP_CHUNK_ROOT, uploadId);
+    fs.mkdirSync(sessionDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(sessionDir, 'meta.json'),
+      JSON.stringify({
+        originalName: path.basename(filename),
+        ext,
+        mimeType: mimeType || 'application/octet-stream',
+        totalSize,
+        createdAt: Date.now(),
+      }),
+      'utf8'
+    );
+
+    res.json({ uploadId, chunkSize: CHUNK_SIZE_BYTES });
+  });
+
+  app.post(
+    '/api/upload-chunk/:uploadId',
+    requireFirebaseAdminToken,
+    express.raw({ type: 'application/octet-stream', limit: '8mb' }),
+    (req, res) => {
+      const uploadId = String(req.params.uploadId || '').trim();
+      if (!/^[a-f0-9-]+$/i.test(uploadId)) {
+        res.status(400).json({ error: 'รหัสเซสชันอัปโหลดไม่ถูกต้อง' });
+        return;
+      }
+
+      const sessionDir = path.resolve(TMP_CHUNK_ROOT, uploadId);
+      const metaPath = path.join(sessionDir, 'meta.json');
+      if (!sessionDir.startsWith(TMP_CHUNK_ROOT + path.sep) || !fs.existsSync(metaPath)) {
+        res.status(404).json({ error: 'ไม่พบเซสชันอัปโหลด หรือเซสชันหมดอายุแล้ว กรุณาอัปโหลดใหม่' });
+        return;
+      }
+
+      const rawIdx = req.query.index ?? req.headers['x-chunk-index'];
+      const idx = Number(rawIdx);
+      if (!Number.isInteger(idx) || idx < 0 || idx > 1000) {
+        res.status(400).json({ error: 'ลำดับชิ้นส่วนไฟล์ไม่ถูกต้อง' });
+        return;
+      }
+
+      const body = req.body;
+      if (!Buffer.isBuffer(body) || body.length === 0 || body.length > 8 * 1024 * 1024) {
+        res.status(400).json({ error: 'ข้อมูลชิ้นส่วนไฟล์ไม่ถูกต้องหรือว่างเปล่า' });
+        return;
+      }
+
+      const chunkPath = path.join(sessionDir, `chunk-${String(idx).padStart(6, '0')}`);
+      fs.writeFileSync(chunkPath, body);
+      res.json({ ok: true, index: idx, receivedBytes: body.length });
+    }
+  );
+
+  app.post('/api/upload-chunk/:uploadId/complete', requireFirebaseAdminToken, (req, res) => {
+    const uploadId = String(req.params.uploadId || '').trim();
+    if (!/^[a-f0-9-]+$/i.test(uploadId)) {
+      res.status(400).json({ error: 'รหัสเซสชันอัปโหลดไม่ถูกต้อง' });
+      return;
+    }
+
+    const sessionDir = path.resolve(TMP_CHUNK_ROOT, uploadId);
+    const metaPath = path.join(sessionDir, 'meta.json');
+    if (!sessionDir.startsWith(TMP_CHUNK_ROOT + path.sep) || !fs.existsSync(metaPath)) {
+      res.status(404).json({ error: 'ไม่พบเซสชันอัปโหลด กรุณาลองใหม่อีกครั้ง' });
+      return;
+    }
+
+    let finalPath = '';
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
+        originalName: string;
+        ext: string;
+        mimeType: string;
+        totalSize: number;
+      };
+
+      const chunkFiles = fs
+        .readdirSync(sessionDir)
+        .filter((f) => /^chunk-\d{6}$/.test(f))
+        .sort();
+
+      const expectedChunks = Number(req.body?.totalChunks);
+      if (chunkFiles.length === 0 || (Number.isInteger(expectedChunks) && expectedChunks > 0 && chunkFiles.length !== expectedChunks)) {
+        fs.rmSync(sessionDir, { recursive: true, force: true });
+        res.status(400).json({ error: 'ชิ้นส่วนไฟล์ที่อัปโหลดไม่ครบถ้วน กรุณาอัปโหลดใหม่อีกครั้ง' });
+        return;
+      }
+
+      const safeExt = ADMIN_MEDIA_EXT.has(meta.ext) ? meta.ext : '.bin';
+      const finalFilename = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}${safeExt}`;
+      finalPath = path.resolve(PERSISTENT_UPLOAD_DIR, finalFilename);
+
+      const outFd = fs.openSync(finalPath, 'w');
+      try {
+        for (const cf of chunkFiles) {
+          const buf = fs.readFileSync(path.join(sessionDir, cf));
+          fs.writeSync(outFd, buf);
+        }
+      } finally {
+        fs.closeSync(outFd);
+      }
+
+      fs.rmSync(sessionDir, { recursive: true, force: true });
+
+      const stat = fs.statSync(finalPath);
+      if (stat.size <= 0 || stat.size > MAX_ADMIN_UPLOAD_BYTES || (meta.totalSize > 0 && stat.size !== meta.totalSize)) {
+        safeUnlink(finalPath);
+        res.status(400).json({ error: 'ขนาดไฟล์ที่รวมได้ไม่ครบถ้วนหรือไม่ตรงตามต้นฉบับ กรุณาลองใหม่' });
+        return;
+      }
+
+      const scan = scanAndVerifyUploadedFile(finalPath, meta.originalName);
+      if (!scan.ok) {
+        safeUnlink(finalPath);
+        res.status(400).json({ error: scan.reason || 'ไฟล์ไม่ผ่านการตรวจสอบความปลอดภัย' });
+        return;
+      }
+
+      res.json({
+        url: `/uploads/${finalFilename}`,
+        filename: meta.originalName,
+        mimeType: meta.mimeType,
+        size: stat.size,
+      });
+    } catch {
+      safeUnlink(finalPath);
+      try {
+        fs.rmSync(sessionDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup error
+      }
+      res.status(500).json({ error: 'ไม่สามารถรวมไฟล์ที่อัปโหลดบนเซิร์ฟเวอร์ได้' });
+    }
+  });
+
+  app.delete('/api/upload-chunk/:uploadId', requireFirebaseAdminToken, (req, res) => {
+    const uploadId = String(req.params.uploadId || '').trim();
+    if (/^[a-f0-9-]+$/i.test(uploadId)) {
+      const sessionDir = path.resolve(TMP_CHUNK_ROOT, uploadId);
+      if (sessionDir.startsWith(TMP_CHUNK_ROOT + path.sep)) {
+        try {
+          fs.rmSync(sessionDir, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    res.json({ ok: true });
+  });
+
   // Protected Admin Physical File Deletion (Strictly Path-Confined)
   app.delete('/api/media/file', requireFirebaseAdminToken, (req, res) => {
     const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
@@ -417,8 +641,18 @@ async function startServer(): Promise<void> {
   });
 
   // Multer / JSON error handler
-  app.use((err: Error, _req: Request, res: Response, next: NextFunction) => {
+  app.use((err: Error & { code?: string }, _req: Request, res: Response, next: NextFunction) => {
     if (err) {
+      if (err instanceof multer.MulterError) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          res.status(413).json({
+            error: 'ไฟล์มีขนาดใหญ่เกินกว่าที่ระบบกำหนด (รูปภาพ/สลิปสาธารณะไม่เกิน 15MB, สื่อผู้ดูแลระบบไม่เกิน 250MB)',
+          });
+          return;
+        }
+        res.status(400).json({ error: `ข้อผิดพลาดการอัปโหลดไฟล์ (${err.code || err.message})` });
+        return;
+      }
       res.status(400).json({ error: err.message || 'เกิดข้อผิดพลาดในการอัปโหลดไฟล์' });
       return;
     }

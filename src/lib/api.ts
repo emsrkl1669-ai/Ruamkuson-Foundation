@@ -81,6 +81,31 @@ export function formatFirebaseAuthError(
   return msg;
 }
 
+const CHUNK_UPLOAD_THRESHOLD_BYTES = 4 * 1024 * 1024; // 4MB per request (well below Cloud Run 32MB limit)
+
+function parseServerUploadError(status: number, rawText: string, fallback: string): string {
+  if (status === 404 || status === 405) {
+    return `ไม่พบเซิร์ฟเวอร์สำหรับอัปโหลดไฟล์บนโดเมนนี้ (HTTP ${status}) กรุณาใช้งานระบบหลังบ้านผ่านเซิร์ฟเวอร์หลักที่มี Node.js Backend หรือแนบลิงก์ YouTube/Facebook แทน`;
+  }
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+        return parsed.error.trim();
+      }
+    } catch {
+      // response may be HTML from a reverse proxy (e.g. 413/502)
+    }
+  }
+  if (status === 413) {
+    return 'ไฟล์มีขนาดใหญ่เกินขีดจำกัดของเครือข่าย (HTTP 413) กรุณาลองอัปโหลดใหม่อีกครั้ง';
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return `เซิร์ฟเวอร์อัปโหลดไม่ตอบสนองชั่วคราว (HTTP ${status}) กรุณาลองใหม่อีกครั้ง`;
+  }
+  return fallback;
+}
+
 async function uploadFormData<T>(
   url: string,
   formData: FormData,
@@ -104,35 +129,159 @@ async function uploadFormData<T>(
   });
 
   if (!res.ok) {
-    let msg = `เกิดข้อผิดพลาด (${res.status})`;
-    try {
-      const data = await res.json();
-      if (data?.error) msg = data.error;
-    } catch {
-      // ignore json parse failure
-    }
+    const raw = await res.text().catch(() => '');
+    const msg = parseServerUploadError(res.status, raw, `เกิดข้อผิดพลาดในการอัปโหลด (${res.status})`);
     throw new ApiError(msg, res.status);
   }
 
   return res.json() as Promise<T>;
 }
 
-export async function uploadAdminFile(file: File): Promise<UploadedFileResult> {
-  const fd = new FormData();
-  fd.append('file', file);
-  return uploadFormData<UploadedFileResult>('/api/upload', fd, true);
+function sendSingleChunkXhr(
+  uploadId: string,
+  index: number,
+  chunkBlob: Blob,
+  token: string,
+  onChunkLoaded: (loadedBytes: number) => void
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api/upload-chunk/${encodeURIComponent(uploadId)}?index=${index}`, true);
+    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) {
+        onChunkLoaded(ev.loaded);
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onChunkLoaded(chunkBlob.size);
+        resolve();
+      } else {
+        const msg = parseServerUploadError(
+          xhr.status,
+          xhr.responseText || '',
+          `อัปโหลดชิ้นส่วนที่ ${index + 1} ไม่สำเร็จ (${xhr.status})`
+        );
+        reject(new ApiError(msg, xhr.status));
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new ApiError('เกิดข้อผิดพลาดในการเชื่อมต่อระหว่างส่งชิ้นส่วนไฟล์', 0));
+    };
+
+    xhr.send(chunkBlob);
+  });
 }
 
-export async function uploadAdminFileWithProgress(
+async function uploadAdminFileChunked(
   file: File,
+  token: string,
   onProgress?: (pct: number) => void
 ): Promise<UploadedFileResult> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new ApiError('กรุณาเข้าสู่ระบบผู้ดูแลระบบก่อนอัปโหลดไฟล์', 401);
-  }
-  const token = await user.getIdToken();
+  const initRes = await fetch('/api/upload-chunk/init', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      filename: file.name,
+      mimeType: file.type || '',
+      totalSize: file.size,
+    }),
+    cache: 'no-store',
+  });
 
+  if (!initRes.ok) {
+    const raw = await initRes.text().catch(() => '');
+    throw new ApiError(
+      parseServerUploadError(initRes.status, raw, `เริ่มต้นอัปโหลดไฟล์ไม่สำเร็จ (${initRes.status})`),
+      initRes.status
+    );
+  }
+
+  const { uploadId, chunkSize } = (await initRes.json()) as {
+    uploadId: string;
+    chunkSize: number;
+  };
+  const partSize = Math.max(1024 * 1024, Number(chunkSize) || CHUNK_UPLOAD_THRESHOLD_BYTES);
+  const totalChunks = Math.max(1, Math.ceil(file.size / partSize));
+
+  try {
+    let completedBytes = 0;
+    for (let idx = 0; idx < totalChunks; idx++) {
+      const start = idx * partSize;
+      const end = Math.min(file.size, start + partSize);
+      const slice = file.slice(start, end);
+
+      let attempt = 0;
+      while (true) {
+        try {
+          await sendSingleChunkXhr(uploadId, idx, slice, token, (loadedInChunk) => {
+            if (onProgress) {
+              const overall = Math.min(
+                97,
+                Math.max(1, Math.round(((completedBytes + loadedInChunk) / file.size) * 97))
+              );
+              onProgress(overall);
+            }
+          });
+          break;
+        } catch (err) {
+          attempt++;
+          const status = err instanceof ApiError ? err.status : 0;
+          const retryable = status === 0 || status === 502 || status === 503 || status === 504;
+          if (!retryable || attempt >= 2) {
+            throw err;
+          }
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
+      completedBytes = end;
+    }
+
+    onProgress?.(98);
+    const completeRes = await fetch(`/api/upload-chunk/${encodeURIComponent(uploadId)}/complete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ totalChunks }),
+      cache: 'no-store',
+    });
+
+    if (!completeRes.ok) {
+      const raw = await completeRes.text().catch(() => '');
+      throw new ApiError(
+        parseServerUploadError(completeRes.status, raw, `รวมไฟล์ไม่สำเร็จ (${completeRes.status})`),
+        completeRes.status
+      );
+    }
+
+    onProgress?.(100);
+    return (await completeRes.json()) as UploadedFileResult;
+  } catch (err) {
+    // Best-effort cleanup of incomplete chunk session
+    void fetch(`/api/upload-chunk/${encodeURIComponent(uploadId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    }).catch(() => undefined);
+    throw err;
+  }
+}
+
+function uploadAdminFileSingleXhr(
+  file: File,
+  token: string,
+  onProgress?: (pct: number) => void
+): Promise<UploadedFileResult> {
   return new Promise<UploadedFileResult>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/upload', true);
@@ -140,22 +289,27 @@ export async function uploadAdminFileWithProgress(
 
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable && onProgress) {
-        const pct = Math.min(100, Math.max(0, Math.round((ev.loaded / ev.total) * 100)));
+        const pct = Math.min(99, Math.max(0, Math.round((ev.loaded / ev.total) * 100)));
         onProgress(pct);
       }
     };
 
     xhr.onload = () => {
-      try {
-        const parsed = JSON.parse(xhr.responseText || '{}');
-        if (xhr.status >= 200 && xhr.status < 300) {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}');
           onProgress?.(100);
           resolve(parsed as UploadedFileResult);
-        } else {
-          reject(new ApiError(parsed?.error || `อัปโหลดไม่สำเร็จ (${xhr.status})`, xhr.status));
+        } catch {
+          reject(new ApiError('รูปแบบข้อมูลตอบกลับจากเซิร์ฟเวอร์ไม่ถูกต้อง', xhr.status));
         }
-      } catch {
-        reject(new ApiError(`อัปโหลดไม่สำเร็จ (${xhr.status})`, xhr.status));
+      } else {
+        const msg = parseServerUploadError(
+          xhr.status,
+          xhr.responseText || '',
+          `อัปโหลดไม่สำเร็จ (${xhr.status})`
+        );
+        reject(new ApiError(msg, xhr.status));
       }
     };
 
@@ -169,14 +323,64 @@ export async function uploadAdminFileWithProgress(
   });
 }
 
-export async function uploadAdminMultipleFiles(
-  files: File[]
-): Promise<{ files: UploadedFileResult[] }> {
-  const fd = new FormData();
-  for (const f of files) {
-    fd.append('files', f);
+export async function uploadAdminFile(file: File): Promise<UploadedFileResult> {
+  return uploadAdminFileWithProgress(file);
+}
+
+export async function uploadAdminFileWithProgress(
+  file: File,
+  onProgress?: (pct: number) => void
+): Promise<UploadedFileResult> {
+  if (!file || file.size <= 0) {
+    throw new ApiError('ไฟล์ที่เลือกว่างเปล่าหรือไม่สามารถอ่านข้อมูลไฟล์ได้', 400);
   }
-  return uploadFormData<{ files: UploadedFileResult[] }>('/api/upload-multiple', fd, true);
+  const user = auth.currentUser;
+  if (!user) {
+    throw new ApiError('กรุณาเข้าสู่ระบบผู้ดูแลระบบก่อนอัปโหลดไฟล์', 401);
+  }
+  const token = await user.getIdToken();
+
+  if (file.size > CHUNK_UPLOAD_THRESHOLD_BYTES) {
+    return uploadAdminFileChunked(file, token, onProgress);
+  }
+
+  try {
+    return await uploadAdminFileSingleXhr(file, token, onProgress);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 413) {
+      return uploadAdminFileChunked(file, token, onProgress);
+    }
+    throw err;
+  }
+}
+
+export async function uploadAdminMultipleFiles(
+  files: File[],
+  onProgress?: (pct: number) => void
+): Promise<{ files: UploadedFileResult[] }> {
+  if (!files.length) return { files: [] };
+
+  const totalBytes = files.reduce((sum, f) => sum + Math.max(1, f.size), 0);
+  let completedBytes = 0;
+  const uploaded: UploadedFileResult[] = [];
+
+  for (const f of files) {
+    const size = Math.max(1, f.size);
+    const res = await uploadAdminFileWithProgress(f, (filePct) => {
+      if (onProgress) {
+        const overall = Math.min(
+          99,
+          Math.round(((completedBytes + (filePct / 100) * size) / totalBytes) * 100)
+        );
+        onProgress(overall);
+      }
+    });
+    completedBytes += size;
+    uploaded.push(res);
+  }
+
+  onProgress?.(100);
+  return { files: uploaded };
 }
 
 export async function uploadPublicFile(
@@ -212,13 +416,22 @@ export async function generateImageThumbnailFile(
   file: File,
   maxDim = 480
 ): Promise<{ thumbFile: File; resolution: string } | null> {
-  if (!file.type.startsWith('image/')) return null;
+  if (!file.type.startsWith('image/') && !/\.(jpg|jpeg|png|webp)$/i.test(file.name)) {
+    return null;
+  }
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('load failed'));
+      const timer = setTimeout(() => reject(new Error('image decode timeout')), 5000);
+      el.onload = () => {
+        clearTimeout(timer);
+        resolve(el);
+      };
+      el.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('load failed'));
+      };
       el.src = objectUrl;
     });
 
@@ -272,7 +485,7 @@ export async function generateVideoThumbnailAndMeta(file: File): Promise<{
 
   try {
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('timeout')), 7000);
+      const timer = setTimeout(() => reject(new Error('timeout')), 4000);
       video.onloadedmetadata = () => {
         clearTimeout(timer);
         resolve();
@@ -289,7 +502,7 @@ export async function generateVideoThumbnailAndMeta(file: File): Promise<{
 
     const seekTarget = durationSec > 2 ? 1.2 : Math.max(0.1, (video.duration || 0) * 0.25);
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => resolve(), 3000);
+      const timer = setTimeout(() => resolve(), 1500);
       video.onseeked = () => {
         clearTimeout(timer);
         resolve();

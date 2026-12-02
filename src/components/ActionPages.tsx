@@ -336,7 +336,7 @@ export const DonationsPage: React.FC<ActionPagesProps> = ({
                   </span>
                   <input
                     type="file"
-                    accept=".jpg,.jpeg,.png,.webp,.pdf"
+                    accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
                     onChange={handleSlipUpload}
                     className="hidden"
                   />
@@ -644,7 +644,7 @@ export const VolunteerPage: React.FC<ActionPagesProps> = ({
                 </span>
                 <input
                   type="file"
-                  accept=".jpg,.jpeg,.png,.webp,.pdf"
+                  accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
                   onChange={handleDocUpload}
                   className="hidden"
                 />

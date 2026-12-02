@@ -82,6 +82,8 @@ export const AdminVideosView: React.FC<{
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<MediaFile | null>(null);
   const [saving, setSaving] = useState(false);
+  const [processingVideoMeta, setProcessingVideoMeta] = useState(false);
+  const [draggingVideo, setDraggingVideo] = useState(false);
   const [uploadingPct, setUploadingPct] = useState<number | null>(null);
   const [errMsg, setErrMsg] = useState('');
 
@@ -90,6 +92,7 @@ export const AdminVideosView: React.FC<{
   const [localPreviewUrl, setLocalPreviewUrl] = useState('');
   const [pendingPosterFile, setPendingPosterFile] = useState<File | null>(null);
   const [posterPreviewUrl, setPosterPreviewUrl] = useState('');
+  const previewUrlsRef = React.useRef<{ video: string; poster: string }>({ video: '', poster: '' });
 
   const [form, setForm] = useState({
     title: '',
@@ -107,11 +110,12 @@ export const AdminVideosView: React.FC<{
   });
 
   useEffect(() => {
+    const refs = previewUrlsRef.current;
     return () => {
-      if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
-      if (posterPreviewUrl) URL.revokeObjectURL(posterPreviewUrl);
+      if (refs.video) URL.revokeObjectURL(refs.video);
+      if (refs.poster) URL.revokeObjectURL(refs.poster);
     };
-  }, [localPreviewUrl, posterPreviewUrl]);
+  }, []);
 
   const videos = useMemo(
     () =>
@@ -133,8 +137,9 @@ export const AdminVideosView: React.FC<{
   }, [videos, search, categoryFilter]);
 
   const clearPendingPreviews = () => {
-    if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
-    if (posterPreviewUrl) URL.revokeObjectURL(posterPreviewUrl);
+    if (previewUrlsRef.current.video) URL.revokeObjectURL(previewUrlsRef.current.video);
+    if (previewUrlsRef.current.poster) URL.revokeObjectURL(previewUrlsRef.current.poster);
+    previewUrlsRef.current = { video: '', poster: '' };
     setLocalPreviewUrl('');
     setPosterPreviewUrl('');
     setPendingVideoFile(null);
@@ -192,34 +197,49 @@ export const AdminVideosView: React.FC<{
       setErrMsg('รองรับเฉพาะไฟล์วิดีโอ MP4, MOV, AVI หรือ WEBM เท่านั้น');
       return;
     }
+    if (file.size <= 0) {
+      setErrMsg('ไฟล์วิดีโอที่เลือกว่างเปล่าหรือไม่สามารถอ่านข้อมูลได้');
+      return;
+    }
     if (file.size > 250 * 1024 * 1024) {
       setErrMsg('ไฟล์วิดีโอมีขนาดเกิน 250MB');
       return;
     }
 
-    if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+    if (previewUrlsRef.current.video) URL.revokeObjectURL(previewUrlsRef.current.video);
     const objUrl = URL.createObjectURL(file);
+    previewUrlsRef.current.video = objUrl;
     setLocalPreviewUrl(objUrl);
     setPendingVideoFile(file);
 
     const baseTitle = file.name.replace(/\.[^.]+$/, '');
-    const meta = await generateVideoThumbnailAndMeta(file);
-
-    if (meta.thumbFile) {
-      if (posterPreviewUrl) URL.revokeObjectURL(posterPreviewUrl);
-      setPendingPosterFile(meta.thumbFile);
-      setPosterPreviewUrl(URL.createObjectURL(meta.thumbFile));
-    }
-
     setForm((prev) => ({
       ...prev,
       title: prev.title || baseTitle,
       fileName: file.name,
       mimeType: file.type || 'video/mp4',
       fileSize: file.size,
-      resolution: meta.resolution || prev.resolution,
-      durationSec: meta.durationSec || prev.durationSec,
     }));
+
+    setProcessingVideoMeta(true);
+    try {
+      const meta = await generateVideoThumbnailAndMeta(file);
+      if (meta.thumbFile) {
+        if (previewUrlsRef.current.poster) URL.revokeObjectURL(previewUrlsRef.current.poster);
+        const posterUrl = URL.createObjectURL(meta.thumbFile);
+        previewUrlsRef.current.poster = posterUrl;
+        setPendingPosterFile(meta.thumbFile);
+        setPosterPreviewUrl(posterUrl);
+      }
+
+      setForm((prev) => ({
+        ...prev,
+        resolution: meta.resolution || prev.resolution,
+        durationSec: meta.durationSec || prev.durationSec,
+      }));
+    } finally {
+      setProcessingVideoMeta(false);
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -241,7 +261,7 @@ export const AdminVideosView: React.FC<{
           );
           finalUrl = uploaded.url;
           finalFileName = uploaded.filename || pendingVideoFile.name;
-          finalMime = uploaded.mimeType || pendingVideoFile.type;
+          finalMime = uploaded.mimeType || pendingVideoFile.type || 'video/mp4';
           finalSize = uploaded.size || pendingVideoFile.size;
         }
         if (!finalUrl) {
@@ -257,8 +277,12 @@ export const AdminVideosView: React.FC<{
       }
 
       if (pendingPosterFile) {
-        const posterUp = await uploadAdminFile(pendingPosterFile);
-        finalThumbUrl = posterUp.url;
+        try {
+          const posterUp = await uploadAdminFile(pendingPosterFile);
+          finalThumbUrl = posterUp.url;
+        } catch {
+          // Non-fatal: save video even if poster upload fails
+        }
       }
 
       const parsedFinal = parseVideoEmbed(finalUrl);
@@ -496,7 +520,10 @@ export const AdminVideosView: React.FC<{
               onClick={() => {
                 setSourceMode('embed');
                 setPendingVideoFile(null);
-                if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+                if (previewUrlsRef.current.video) {
+                  URL.revokeObjectURL(previewUrlsRef.current.video);
+                  previewUrlsRef.current.video = '';
+                }
                 setLocalPreviewUrl('');
               }}
               className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold border cursor-pointer ${
@@ -512,19 +539,36 @@ export const AdminVideosView: React.FC<{
 
           {sourceMode === 'upload' ? (
             <div className="space-y-3">
-              <label className="flex flex-col items-center justify-center p-6 border-2 border-dashed border-slate-300 hover:border-[#0B1F3A] rounded-xl bg-slate-50 cursor-pointer">
+              <label
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDraggingVideo(true);
+                }}
+                onDragLeave={() => setDraggingVideo(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDraggingVideo(false);
+                  const dropped = e.dataTransfer.files?.[0];
+                  if (dropped && !saving) void handleSelectVideoFile(dropped);
+                }}
+                className={`flex flex-col items-center justify-center p-6 border-2 border-dashed rounded-xl cursor-pointer transition-colors ${
+                  draggingVideo ? 'border-[#C81E1E] bg-red-50/40' : 'border-slate-300 hover:border-[#0B1F3A] bg-slate-50'
+                }`}
+              >
                 <Video className="w-7 h-7 text-[#0B1F3A] mb-1.5" />
-                <span className="text-sm font-semibold text-slate-800">
+                <span className="text-sm font-semibold text-slate-800 text-center">
                   {pendingVideoFile
                     ? `เลือกแล้ว: ${pendingVideoFile.name} (${formatFileSize(pendingVideoFile.size)})`
-                    : 'คลิกเพื่อเลือกไฟล์วิดีโอ (MP4, MOV, AVI, WEBM สูงสุด 250MB)'}
+                    : 'ลากไฟล์วิดีโอมาวาง หรือคลิกเพื่อเลือกไฟล์ (MP4, MOV, AVI, WEBM สูงสุด 250MB)'}
                 </span>
-                <span className="text-xs text-slate-500 mt-1">
-                  ระบบจะตรวจจับความละเอียด (HD / Full HD / 4K) และสร้างภาพปกอัตโนมัติจากเฟรมแรกของวิดีโอ
+                <span className="text-xs text-slate-500 mt-1 text-center">
+                  {processingVideoMeta
+                    ? 'กำลังอ่านข้อมูลความละเอียดและสร้างภาพปกวิดีโอ...'
+                    : 'ระบบจะตรวจจับความละเอียด (HD / Full HD / 4K) และสร้างภาพปกอัตโนมัติจากเฟรมแรกของวิดีโอ'}
                 </span>
                 <input
                   type="file"
-                  accept=".mp4,.mov,.avi,.webm,video/mp4,video/quicktime,video/x-msvideo,video/webm"
+                  accept="video/mp4,video/quicktime,video/x-msvideo,video/webm,video/*,.mp4,.mov,.avi,.webm"
                   disabled={saving}
                   onChange={(e) => {
                     const f = e.target.files?.[0];
@@ -644,13 +688,15 @@ export const AdminVideosView: React.FC<{
                   <span>เปลี่ยนภาพปก</span>
                   <input
                     type="file"
-                    accept=".jpg,.jpeg,.png,.webp"
+                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (!f) return;
-                      if (posterPreviewUrl) URL.revokeObjectURL(posterPreviewUrl);
+                      if (previewUrlsRef.current.poster) URL.revokeObjectURL(previewUrlsRef.current.poster);
+                      const posterUrl = URL.createObjectURL(f);
+                      previewUrlsRef.current.poster = posterUrl;
                       setPendingPosterFile(f);
-                      setPosterPreviewUrl(URL.createObjectURL(f));
+                      setPosterPreviewUrl(posterUrl);
                       e.target.value = '';
                     }}
                     className="hidden"
@@ -679,6 +725,12 @@ export const AdminVideosView: React.FC<{
               />
               <span>อนุญาตให้ผู้เข้าชมเว็บไซต์ดาวน์โหลดวิดีโอนี้</span>
             </label>
+          )}
+
+          {errMsg && (
+            <div className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs font-medium">
+              {errMsg}
+            </div>
           )}
 
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
@@ -773,20 +825,28 @@ export const AdminMediaLibraryView: React.FC<{
 
       if (/\.(jpg|jpeg|png|webp)$/.test(ext)) {
         mediaType = 'image';
-        const thumbRes = await generateImageThumbnailFile(file);
-        if (thumbRes) {
-          resolution = thumbRes.resolution;
-          const upThumb = await uploadAdminFile(thumbRes.thumbFile);
-          thumbUrl = upThumb.url;
+        try {
+          const thumbRes = await generateImageThumbnailFile(file);
+          if (thumbRes) {
+            resolution = thumbRes.resolution;
+            const upThumb = await uploadAdminFile(thumbRes.thumbFile);
+            thumbUrl = upThumb.url;
+          }
+        } catch {
+          // Non-fatal: fallback to main uploaded image URL
         }
       } else if (/\.(mp4|mov|avi|webm)$/.test(ext)) {
         mediaType = 'video';
-        const vidMeta = await generateVideoThumbnailAndMeta(file);
-        resolution = vidMeta.resolution;
-        durationSec = vidMeta.durationSec;
-        if (vidMeta.thumbFile) {
-          const upThumb = await uploadAdminFile(vidMeta.thumbFile);
-          thumbUrl = upThumb.url;
+        try {
+          const vidMeta = await generateVideoThumbnailAndMeta(file);
+          resolution = vidMeta.resolution;
+          durationSec = vidMeta.durationSec;
+          if (vidMeta.thumbFile) {
+            const upThumb = await uploadAdminFile(vidMeta.thumbFile);
+            thumbUrl = upThumb.url;
+          }
+        } catch {
+          // Non-fatal: continue saving video even if thumbnail fails
         }
       }
 
@@ -952,7 +1012,7 @@ export const AdminMediaLibraryView: React.FC<{
             <span>อัปโหลดสื่อ / เอกสาร PDF</span>
             <input
               type="file"
-              accept=".jpg,.jpeg,.png,.webp,.pdf,.mp4,.mov,.avi,.webm"
+              accept="image/jpeg,image/png,image/webp,application/pdf,video/mp4,video/quicktime,video/x-msvideo,video/webm,video/*,.jpg,.jpeg,.png,.webp,.pdf,.mp4,.mov,.avi,.webm"
               disabled={uploadingPct !== null}
               onChange={(e) => {
                 const f = e.target.files?.[0];

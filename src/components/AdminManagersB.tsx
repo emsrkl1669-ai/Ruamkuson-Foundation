@@ -85,6 +85,7 @@ export const AdminNewsView: React.FC<{
   const [editing, setEditing] = useState<NewsItem | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [multiUploadPct, setMultiUploadPct] = useState<number | null>(null);
   const [videoUploadPct, setVideoUploadPct] = useState<number | null>(null);
   const [videoLinkInput, setVideoLinkInput] = useState('');
   const [errMsg, setErrMsg] = useState('');
@@ -319,13 +320,17 @@ export const AdminNewsView: React.FC<{
 
       <Modal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => {
+          if (!saving && !uploading && videoUploadPct === null) {
+            setModalOpen(false);
+          }
+        }}
         title={editing ? 'แก้ไขข่าวประชาสัมพันธ์' : 'เพิ่มข่าวประชาสัมพันธ์'}
         maxWidthClass="max-w-3xl"
       >
         <form onSubmit={handleSave} className="space-y-4">
           {errMsg && (
-            <div className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+            <div className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs font-medium">
               {errMsg}
             </div>
           )}
@@ -385,7 +390,7 @@ export const AdminNewsView: React.FC<{
                   <span>{uploading ? 'กำลังอัปโหลด...' : 'อัปโหลดภาพปก'}</span>
                   <input
                     type="file"
-                    accept=".jpg,.jpeg,.png,.webp"
+                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                     disabled={uploading}
                     onChange={async (e) => {
                       const input = e.target;
@@ -397,7 +402,7 @@ export const AdminNewsView: React.FC<{
                         const r = await uploadAdminFile(f);
                         setForm((prev) => ({ ...prev, coverImageUrl: r.url }));
                       } catch (err) {
-                        setErrMsg((err as Error).message);
+                        setErrMsg(extractErrorMessage(err));
                       } finally {
                         setUploading(false);
                         input.value = '';
@@ -417,7 +422,7 @@ export const AdminNewsView: React.FC<{
                   <span>{uploading ? 'กำลังอัปโหลด...' : form.pdfUrl ? 'เปลี่ยนไฟล์ PDF' : 'อัปโหลดไฟล์ PDF'}</span>
                   <input
                     type="file"
-                    accept=".pdf"
+                    accept="application/pdf,.pdf"
                     disabled={uploading}
                     onChange={async (e) => {
                       const input = e.target;
@@ -429,7 +434,7 @@ export const AdminNewsView: React.FC<{
                         const r = await uploadAdminFile(f);
                         setForm((prev) => ({ ...prev, pdfUrl: r.url }));
                       } catch (err) {
-                        setErrMsg((err as Error).message);
+                        setErrMsg(extractErrorMessage(err));
                       } finally {
                         setUploading(false);
                         input.value = '';
@@ -458,34 +463,47 @@ export const AdminNewsView: React.FC<{
             </label>
             <label className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-xs font-semibold rounded-lg cursor-pointer">
               <ImagePlus className="w-3.5 h-3.5" />
-              <span>{uploading ? 'กำลังอัปโหลด...' : 'อัปโหลดหลายรูปภาพ'}</span>
+              <span>
+                {multiUploadPct !== null
+                  ? `กำลังอัปโหลดรูปภาพ ${multiUploadPct}%...`
+                  : uploading
+                  ? 'กำลังอัปโหลด...'
+                  : 'อัปโหลดหลายรูปภาพ'}
+              </span>
               <input
                 type="file"
                 multiple
-                accept=".jpg,.jpeg,.png,.webp"
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                 disabled={uploading}
                 onChange={async (e) => {
                   const input = e.target;
                   const files = Array.from(input.files || []);
                   if (!files.length) return;
                   setUploading(true);
+                  setMultiUploadPct(0);
                   setErrMsg('');
                   try {
-                    const res = await uploadAdminMultipleFiles(files);
+                    const res = await uploadAdminMultipleFiles(files, (pct) => setMultiUploadPct(pct));
                     setForm((prev) => ({
                       ...prev,
                       galleryUrls: [...prev.galleryUrls, ...res.files.map((x) => x.url)],
                     }));
                   } catch (err) {
-                    setErrMsg((err as Error).message);
+                    setErrMsg(extractErrorMessage(err));
                   } finally {
                     setUploading(false);
+                    setMultiUploadPct(null);
                     input.value = '';
                   }
                 }}
                 className="hidden"
               />
             </label>
+            {multiUploadPct !== null && (
+              <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                <div className="h-full bg-[#C81E1E] transition-all duration-150" style={{ width: `${multiUploadPct}%` }} />
+              </div>
+            )}
             {form.galleryUrls.length > 0 && (
               <div className="grid grid-cols-4 gap-2 pt-2">
                 {form.galleryUrls.map((url, idx) => (
@@ -519,7 +537,7 @@ export const AdminNewsView: React.FC<{
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-xs font-bold text-[#0B1F3A] flex items-center gap-1.5">
                 <Video className="w-4 h-4 text-[#C81E1E]" />
-                <span>แนบวิดีโอประกอบข่าว (MP4/MOV/WEBM หรือลิงก์ YouTube / Facebook)</span>
+                <span>แนบวิดีโอประกอบข่าว (MP4/MOV/AVI/WEBM หรือลิงก์ YouTube / Facebook)</span>
               </label>
               {form.videoUrl && (
                 <button
@@ -545,7 +563,7 @@ export const AdminNewsView: React.FC<{
                 </span>
                 <input
                   type="file"
-                  accept=".mp4,.mov,.avi,.webm"
+                  accept="video/mp4,video/quicktime,video/x-msvideo,video/webm,video/*,.mp4,.mov,.avi,.webm"
                   disabled={uploading || videoUploadPct !== null}
                   onChange={async (e) => {
                     const input = e.target;
@@ -636,11 +654,18 @@ export const AdminNewsView: React.FC<{
             </label>
           </div>
 
+          {errMsg && (
+            <div className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs font-medium">
+              {errMsg}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
             <button
               type="button"
+              disabled={saving || uploading || videoUploadPct !== null}
               onClick={() => setModalOpen(false)}
-              className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+              className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 disabled:opacity-50 rounded-lg cursor-pointer"
             >
               ยกเลิก
             </button>
@@ -681,6 +706,7 @@ export const AdminActivitiesView: React.FC<{
   const [editing, setEditing] = useState<ActivityItem | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [multiUploadPct, setMultiUploadPct] = useState<number | null>(null);
   const [videoUploadPct, setVideoUploadPct] = useState<number | null>(null);
   const [videoLinkInput, setVideoLinkInput] = useState('');
   const [errMsg, setErrMsg] = useState('');
@@ -826,13 +852,17 @@ export const AdminActivitiesView: React.FC<{
 
       <Modal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => {
+          if (!saving && !uploading && videoUploadPct === null) {
+            setModalOpen(false);
+          }
+        }}
         title={editing ? 'แก้ไขกิจกรรมมูลนิธิ' : 'เพิ่มกิจกรรมมูลนิธิ'}
         maxWidthClass="max-w-3xl"
       >
         <form onSubmit={handleSave} className="space-y-4">
           {errMsg && (
-            <div className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+            <div className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs font-medium">
               {errMsg}
             </div>
           )}
@@ -931,34 +961,47 @@ export const AdminActivitiesView: React.FC<{
             </label>
             <label className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-xs font-semibold rounded-lg cursor-pointer">
               <ImagePlus className="w-3.5 h-3.5" />
-              <span>{uploading ? 'กำลังอัปโหลด...' : 'อัปโหลดรูปภาพเพิ่ม (เลือกได้หลายรูป)'}</span>
+              <span>
+                {multiUploadPct !== null
+                  ? `กำลังอัปโหลดรูปภาพ ${multiUploadPct}%...`
+                  : uploading
+                  ? 'กำลังอัปโหลด...'
+                  : 'อัปโหลดรูปภาพเพิ่ม (เลือกได้หลายรูป)'}
+              </span>
               <input
                 type="file"
                 multiple
-                accept=".jpg,.jpeg,.png,.webp"
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                 disabled={uploading}
                 onChange={async (e) => {
                   const input = e.target;
                   const files = Array.from(input.files || []);
                   if (!files.length) return;
                   setUploading(true);
+                  setMultiUploadPct(0);
                   setErrMsg('');
                   try {
-                    const res = await uploadAdminMultipleFiles(files);
+                    const res = await uploadAdminMultipleFiles(files, (pct) => setMultiUploadPct(pct));
                     setForm((prev) => ({
                       ...prev,
                       galleryUrls: [...prev.galleryUrls, ...res.files.map((x) => x.url)],
                     }));
                   } catch (err) {
-                    setErrMsg((err as Error).message);
+                    setErrMsg(extractErrorMessage(err));
                   } finally {
                     setUploading(false);
+                    setMultiUploadPct(null);
                     input.value = '';
                   }
                 }}
                 className="hidden"
               />
             </label>
+            {multiUploadPct !== null && (
+              <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                <div className="h-full bg-[#C81E1E] transition-all duration-150" style={{ width: `${multiUploadPct}%` }} />
+              </div>
+            )}
             {form.galleryUrls.length > 0 && (
               <div className="grid grid-cols-4 gap-2 pt-2">
                 {form.galleryUrls.map((url, idx) => (
@@ -1000,8 +1043,8 @@ export const AdminActivitiesView: React.FC<{
                 </span>
                 <input
                   type="file"
-                  accept=".mp4,.mov,.avi,.webm"
-                  disabled={videoUploadPct !== null}
+                  accept="video/mp4,video/quicktime,video/x-msvideo,video/webm,video/*,.mp4,.mov,.avi,.webm"
+                  disabled={uploading || videoUploadPct !== null}
                   onChange={async (e) => {
                     const input = e.target;
                     const f = input.files?.[0];
@@ -1080,11 +1123,18 @@ export const AdminActivitiesView: React.FC<{
             )}
           </div>
 
+          {errMsg && (
+            <div className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs font-medium">
+              {errMsg}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
             <button
               type="button"
+              disabled={saving || uploading || videoUploadPct !== null}
               onClick={() => setModalOpen(false)}
-              className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+              className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 disabled:opacity-50 rounded-lg cursor-pointer"
             >
               ยกเลิก
             </button>
@@ -1319,7 +1369,7 @@ export const AdminAnnualEventsView: React.FC<{
                   <span>{uploading ? 'กำลังอัปโหลด...' : form.imageUrl ? 'เปลี่ยนรูปภาพ' : 'แนบรูปภาพ'}</span>
                   <input
                     type="file"
-                    accept=".jpg,.jpeg,.png,.webp"
+                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                     disabled={uploading}
                     onChange={async (e) => {
                       const input = e.target;
@@ -1331,7 +1381,7 @@ export const AdminAnnualEventsView: React.FC<{
                         const r = await uploadAdminFile(f);
                         setForm((prev) => ({ ...prev, imageUrl: r.url }));
                       } catch (err) {
-                        setErrMsg((err as Error).message);
+                        setErrMsg(extractErrorMessage(err));
                       } finally {
                         setUploading(false);
                         input.value = '';
@@ -1365,7 +1415,7 @@ export const AdminAnnualEventsView: React.FC<{
                   <span>{uploading ? 'กำลังอัปโหลด...' : form.pdfUrl ? 'เปลี่ยนไฟล์ PDF' : 'แนบไฟล์ PDF'}</span>
                   <input
                     type="file"
-                    accept=".pdf"
+                    accept="application/pdf,.pdf"
                     disabled={uploading}
                     onChange={async (e) => {
                       const input = e.target;
@@ -1377,7 +1427,7 @@ export const AdminAnnualEventsView: React.FC<{
                         const r = await uploadAdminFile(f);
                         setForm((prev) => ({ ...prev, pdfUrl: r.url }));
                       } catch (err) {
-                        setErrMsg((err as Error).message);
+                        setErrMsg(extractErrorMessage(err));
                       } finally {
                         setUploading(false);
                         input.value = '';
@@ -1846,13 +1896,17 @@ export const AdminGalleryView: React.FC<{
     allowDownload: true,
   });
 
+  const stagedUrlsRef = React.useRef<Set<string>>(new Set());
+
   useEffect(() => {
+    const urls = stagedUrlsRef.current;
     return () => {
-      for (const s of stagedItems) {
-        URL.revokeObjectURL(s.previewUrl);
+      for (const u of urls) {
+        URL.revokeObjectURL(u);
       }
+      urls.clear();
     };
-  }, [stagedItems]);
+  }, []);
 
   const queueFilesForPreview = (files: File[]) => {
     setErrMsg('');
@@ -1862,14 +1916,16 @@ export const AdminGalleryView: React.FC<{
         setErrMsg('ข้ามไฟล์ที่ไม่ใช่รูปภาพ JPG, JPEG, PNG หรือ WEBP');
         continue;
       }
-      if (file.size > 15 * 1024 * 1024) {
-        setErrMsg(`ไฟล์ ${file.name} มีขนาดเกิน 15MB`);
+      if (file.size > 25 * 1024 * 1024) {
+        setErrMsg(`ไฟล์ ${file.name} มีขนาดเกิน 25MB`);
         continue;
       }
+      const previewUrl = URL.createObjectURL(file);
+      stagedUrlsRef.current.add(previewUrl);
       valid.push({
         localId: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         file,
-        previewUrl: URL.createObjectURL(file),
+        previewUrl,
         title: file.name.replace(/\.[^.]+$/, ''),
         description: '',
         category: uploadCat,
@@ -1888,13 +1944,19 @@ export const AdminGalleryView: React.FC<{
   const removeStagedItem = (localId: string) => {
     setStagedItems((prev) => {
       const target = prev.find((x) => x.localId === localId);
-      if (target) URL.revokeObjectURL(target.previewUrl);
+      if (target) {
+        URL.revokeObjectURL(target.previewUrl);
+        stagedUrlsRef.current.delete(target.previewUrl);
+      }
       return prev.filter((x) => x.localId !== localId);
     });
   };
 
   const clearStagedQueue = () => {
-    for (const s of stagedItems) URL.revokeObjectURL(s.previewUrl);
+    for (const s of stagedItems) {
+      URL.revokeObjectURL(s.previewUrl);
+      stagedUrlsRef.current.delete(s.previewUrl);
+    }
     setStagedItems([]);
   };
 
@@ -1910,11 +1972,15 @@ export const AdminGalleryView: React.FC<{
         let thumbnailUrl = '';
         let resolution = '';
 
-        const thumbMeta = await generateImageThumbnailFile(item.file, 480);
-        if (thumbMeta) {
-          resolution = thumbMeta.resolution;
-          const upThumb = await uploadAdminFile(thumbMeta.thumbFile);
-          thumbnailUrl = upThumb.url;
+        try {
+          const thumbMeta = await generateImageThumbnailFile(item.file, 480);
+          if (thumbMeta) {
+            resolution = thumbMeta.resolution;
+            const upThumb = await uploadAdminFile(thumbMeta.thumbFile);
+            thumbnailUrl = upThumb.url;
+          }
+        } catch {
+          // Non-fatal: fallback to main uploaded image URL
         }
 
         const upMain = await uploadAdminFileWithProgress(item.file, (pct) => {
@@ -2218,12 +2284,12 @@ export const AdminGalleryView: React.FC<{
             ลากไฟล์รูปภาพหลายไฟล์มาวางที่นี่ หรือคลิกเพื่อเลือกรูปภาพ (แสดงตัวอย่างก่อนบันทึก)
           </p>
           <p className="text-xs text-slate-500 mt-1">
-            รองรับ JPG, JPEG, PNG, WEBP สูงสุด 15MB ต่อไฟล์ · สร้าง Thumbnail อัตโนมัติ
+            รองรับ JPG, JPEG, PNG, WEBP สูงสุด 25MB ต่อไฟล์ · สร้าง Thumbnail อัตโนมัติ
           </p>
           <input
             type="file"
             multiple
-            accept=".jpg,.jpeg,.png,.webp"
+            accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
             disabled={uploading}
             onChange={(e) => {
               const input = e.target;
@@ -2233,6 +2299,12 @@ export const AdminGalleryView: React.FC<{
             className="hidden"
           />
         </label>
+
+        {errMsg && !editing && !albumModalOpen && (
+          <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-xl text-sm">
+            {errMsg}
+          </div>
+        )}
 
         {/* Staged Preview Queue */}
         {stagedItems.length > 0 && (

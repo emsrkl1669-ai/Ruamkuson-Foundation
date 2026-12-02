@@ -487,7 +487,7 @@ export const AdminSettingsView: React.FC<{
                 <span>อัปโหลดโลโก้ใหม่</span>
                 <input
                   type="file"
-                  accept=".jpg,.jpeg,.png,.webp"
+                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                   onChange={(e) => handleImageUpload('logoUrl', e)}
                   className="hidden"
                 />
@@ -508,7 +508,7 @@ export const AdminSettingsView: React.FC<{
                 <span>อัปโหลดภาพแบนเนอร์</span>
                 <input
                   type="file"
-                  accept=".jpg,.jpeg,.png,.webp"
+                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                   onChange={(e) => handleImageUpload('heroBannerUrl', e)}
                   className="hidden"
                 />
@@ -572,7 +572,7 @@ export const AdminSettingsView: React.FC<{
             <span>เปลี่ยนภาพหน้าเกี่ยวกับมูลนิธิ</span>
             <input
               type="file"
-              accept=".jpg,.jpeg,.png,.webp"
+              accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
               onChange={(e) => handleImageUpload('aboutImageUrl', e)}
               className="hidden"
             />
@@ -771,7 +771,7 @@ export const AdminSettingsView: React.FC<{
               <span>อัปโหลด QR e-Donation</span>
               <input
                 type="file"
-                accept=".jpg,.jpeg,.png,.webp"
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                 onChange={(e) => handleImageUpload('qrEdonationUrl', e)}
                 className="hidden"
               />
@@ -788,7 +788,7 @@ export const AdminSettingsView: React.FC<{
               <span>อัปโหลด QR พร้อมเพย์</span>
               <input
                 type="file"
-                accept=".jpg,.jpeg,.png,.webp"
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                 onChange={(e) => handleImageUpload('qrPromptpayUrl', e)}
                 className="hidden"
               />
@@ -1067,9 +1067,11 @@ export const AdminExecutivesView: React.FC<{
               <span>{uploading ? 'กำลังอัปโหลด...' : 'อัปโหลดรูปภาพ'}</span>
               <input
                 type="file"
-                accept=".jpg,.jpeg,.png,.webp"
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                disabled={uploading}
                 onChange={async (e) => {
-                  const f = e.target.files?.[0];
+                  const input = e.target;
+                  const f = input.files?.[0];
                   if (!f) return;
                   setUploading(true);
                   setErrMsg('');
@@ -1077,9 +1079,9 @@ export const AdminExecutivesView: React.FC<{
                     const r = await uploadAdminFile(f);
                     setForm((prev) => ({ ...prev, photoUrl: r.url }));
                   } catch (err) {
-                    setErrMsg((err as Error).message);
+                    setErrMsg(extractErrorMessage(err));
                   } finally {
-                    e.target.value = '';
+                    input.value = '';
                     setUploading(false);
                   }
                 }}
@@ -1415,9 +1417,11 @@ export const AdminStaffView: React.FC<{
               <span>{uploading ? 'กำลังอัปโหลด...' : 'อัปโหลดรูปภาพ'}</span>
               <input
                 type="file"
-                accept=".jpg,.jpeg,.png,.webp"
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                disabled={uploading}
                 onChange={async (e) => {
-                  const f = e.target.files?.[0];
+                  const input = e.target;
+                  const f = input.files?.[0];
                   if (!f) return;
                   setUploading(true);
                   setErrMsg('');
@@ -1425,9 +1429,9 @@ export const AdminStaffView: React.FC<{
                     const r = await uploadAdminFile(f);
                     setForm((prev) => ({ ...prev, photoUrl: r.url }));
                   } catch (err) {
-                    setErrMsg((err as Error).message);
+                    setErrMsg(extractErrorMessage(err));
                   } finally {
-                    e.target.value = '';
+                    input.value = '';
                     setUploading(false);
                   }
                 }}
@@ -1759,9 +1763,11 @@ export const AdminRescueView: React.FC<{
                 <span>{uploading ? 'กำลังอัปโหลด...' : 'อัปโหลดรูป'}</span>
                 <input
                   type="file"
-                  accept=".jpg,.jpeg,.png,.webp"
+                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                  disabled={uploading}
                   onChange={async (e) => {
-                    const f = e.target.files?.[0];
+                    const input = e.target;
+                    const f = input.files?.[0];
                     if (!f) return;
                     setUploading(true);
                     setErrMsg('');
@@ -1769,9 +1775,9 @@ export const AdminRescueView: React.FC<{
                       const r = await uploadAdminFile(f);
                       setForm((prev) => ({ ...prev, photoUrl: r.url }));
                     } catch (err) {
-                      setErrMsg((err as Error).message);
+                      setErrMsg(extractErrorMessage(err));
                     } finally {
-                      e.target.value = '';
+                      input.value = '';
                       setUploading(false);
                     }
                   }}
