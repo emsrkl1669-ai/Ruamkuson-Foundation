@@ -22,9 +22,33 @@ import {
   buildDownloadUrl,
   formatDuration,
   formatThaiDate,
+  handleSmartMediaDownload,
   isSafeUrl,
   parseVideoEmbed,
 } from '../lib/api';
+import { useResolvedMediaSrc } from './SharedUI';
+
+const CloudMediaImg: React.FC<
+  React.ImgHTMLAttributes<HTMLImageElement> & { src?: string }
+> = ({ src, onError, ...rest }) => {
+  const { resolvedSrc, canRetryBlob, retryWithBlob } = useResolvedMediaSrc(src);
+  if (!resolvedSrc) {
+    return <div className={`bg-slate-800/40 animate-pulse ${rest.className || ''}`} />;
+  }
+  return (
+    <img
+      {...rest}
+      src={resolvedSrc}
+      onError={(e) => {
+        if (canRetryBlob) {
+          retryWithBlob();
+        } else {
+          onError?.(e);
+        }
+      }}
+    />
+  );
+};
 
 export interface LightboxItem {
   id?: string;
@@ -259,6 +283,7 @@ export const LightboxGallery: React.FC<{
               download
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(e) => handleSmartMediaDownload(e, current.imageUrl, `${current.title.slice(0, 50)}.jpg`)}
               title="ดาวน์โหลดภาพ"
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold cursor-pointer"
             >
@@ -330,7 +355,7 @@ export const LightboxGallery: React.FC<{
             transition: dragging ? 'none' : 'transform 180ms ease-out',
           }}
         >
-          <img
+          <CloudMediaImg
             src={current.imageUrl}
             alt={current.title}
             referrerPolicy="no-referrer"
@@ -382,7 +407,7 @@ export const LightboxGallery: React.FC<{
                     : 'border-transparent opacity-55 hover:opacity-90'
                 }`}
               >
-                <img
+                <CloudMediaImg
                   src={item.thumbnailUrl || item.imageUrl}
                   alt={item.title}
                   referrerPolicy="no-referrer"
@@ -431,7 +456,7 @@ export const MediaSlider: React.FC<{
           touchX.current = null;
         }}
       >
-        <img
+        <CloudMediaImg
           src={safeImages[currentIdx]}
           alt={`${title} ภาพที่ ${currentIdx + 1}`}
           referrerPolicy="no-referrer"
@@ -490,7 +515,7 @@ export const MediaSlider: React.FC<{
                   : 'border-slate-200 opacity-65 hover:opacity-100'
               }`}
             >
-              <img
+              <CloudMediaImg
                 src={url}
                 alt=""
                 referrerPolicy="no-referrer"
@@ -529,6 +554,15 @@ export const UniversalVideoPlayer: React.FC<{
   const [copied, setCopied] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [playbackError, setPlaybackError] = useState(false);
+
+  const isHtmlVideo = parsed.kind !== 'youtube' && parsed.kind !== 'facebook';
+  const {
+    resolvedSrc: resolvedVideoUrl,
+    resolving: videoResolving,
+    canRetryBlob: videoCanRetryBlob,
+    retryWithBlob: videoRetryWithBlob,
+  } = useResolvedMediaSrc(isHtmlVideo ? parsed.embedUrl : '');
+  const { resolvedSrc: resolvedPosterUrl } = useResolvedMediaSrc(posterUrl);
 
   useEffect(() => {
     startedRef.current = false;
@@ -645,8 +679,8 @@ export const UniversalVideoPlayer: React.FC<{
       <div className="relative aspect-video w-full bg-black flex items-center justify-center">
         <video
           ref={videoRef}
-          src={parsed.embedUrl}
-          poster={posterUrl && isSafeUrl(posterUrl) ? posterUrl : undefined}
+          src={resolvedVideoUrl || undefined}
+          poster={resolvedPosterUrl && isSafeUrl(posterUrl) ? resolvedPosterUrl : undefined}
           playsInline
           preload="metadata"
           onClick={togglePlay}
@@ -661,12 +695,21 @@ export const UniversalVideoPlayer: React.FC<{
             setDuration(e.currentTarget.duration || 0);
           }}
           onError={() => {
-            setPlaying(false);
-            setPlaybackError(true);
+            if (videoCanRetryBlob) {
+              videoRetryWithBlob();
+            } else {
+              setPlaying(false);
+              setPlaybackError(true);
+            }
           }}
           onEnded={() => setPlaying(false)}
           className="w-full h-full object-contain cursor-pointer"
         />
+        {videoResolving && !resolvedVideoUrl && (
+          <div className="absolute inset-0 bg-slate-950/75 text-white flex flex-col items-center justify-center p-4 text-center">
+            <p className="text-xs sm:text-sm font-medium text-slate-200">กำลังโหลดวิดีโอจากระบบคลาวด์...</p>
+          </div>
+        )}
         {playbackError ? (
           <div className="absolute inset-0 bg-slate-950/90 text-white flex flex-col items-center justify-center p-4 text-center space-y-2.5">
             <p className="text-sm font-semibold">
@@ -677,8 +720,9 @@ export const UniversalVideoPlayer: React.FC<{
             </p>
             {isSafeUrl(url) && (
               <a
-                href={buildDownloadUrl(url, `${(title || 'video').slice(0, 40)}`) }
+                href={buildDownloadUrl(url, `${(title || 'video').slice(0, 40)}.mp4`)}
                 download
+                onClick={(e) => handleSmartMediaDownload(e, url, `${(title || 'video').slice(0, 40)}.mp4`)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#C81E1E] hover:bg-[#9B1C1E] text-white text-xs font-semibold"
               >
                 <Download className="w-4 h-4" />
@@ -810,6 +854,7 @@ export const UniversalVideoPlayer: React.FC<{
               <a
                 href={buildDownloadUrl(url, `${(title || 'video').slice(0, 40)}.mp4`)}
                 download
+                onClick={(e) => handleSmartMediaDownload(e, url, `${(title || 'video').slice(0, 40)}.mp4`)}
                 title="ดาวน์โหลดวิดีโอ"
                 className="p-1.5 rounded bg-white/10 hover:bg-white/20 cursor-pointer"
               >

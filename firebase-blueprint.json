@@ -398,6 +398,41 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "source", "operation", "message", "createdAt"]
+    },
+    "MediaBlob": {
+      "title": "MediaBlob",
+      "description": "Cloud-stored media header metadata enabling uploads across any static or Node hosting domain.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "maxLength": 250 },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp", "application/pdf", "video/mp4", "video/quicktime", "video/x-msvideo", "video/webm"]
+        },
+        "ext": {
+          "type": "string",
+          "enum": [".jpg", ".png", ".webp", ".pdf", ".mp4", ".mov", ".avi", ".webm"]
+        },
+        "totalSize": { "type": "integer" },
+        "chunkSize": { "type": "integer" },
+        "chunkCount": { "type": "integer" },
+        "isPublicUpload": { "type": "boolean" },
+        "uploadedBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "fileName", "mimeType", "ext", "totalSize", "chunkSize", "chunkCount", "isPublicUpload", "uploadedBy", "createdAt"]
+    },
+    "MediaBlobChunk": {
+      "title": "MediaBlobChunk",
+      "description": "Immutable base64 binary chunk belonging to a MediaBlob document.",
+      "type": "object",
+      "properties": {
+        "blobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "index": { "type": "integer" },
+        "data": { "type": "string", "maxLength": 720000 }
+      },
+      "required": ["blobId", "index", "data"]
     }
   },
   "firestore": {
@@ -484,6 +519,14 @@
     "/error_logs/{errorId}": {
       "schema": { "$ref": "#/entities/ErrorLogEntry" },
       "description": "Sanitized system and Firestore error log entries."
+    },
+    "/media_blobs/{blobId}": {
+      "schema": { "$ref": "#/entities/MediaBlob" },
+      "description": "Cloud media file metadata headers."
+    },
+    "/media_blobs/{blobId}/chunks/{chunkIdx}": {
+      "schema": { "$ref": "#/entities/MediaBlobChunk" },
+      "description": "Chunked base64 binary payloads for cloud media files."
     }
   }
 }

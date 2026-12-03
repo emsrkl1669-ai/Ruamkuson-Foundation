@@ -33,6 +33,7 @@ import {
   generateVideoThumbnailAndMeta,
   parseVideoEmbed,
   buildDownloadUrl,
+  handleSmartMediaDownload,
   formatFileSize,
   formatDuration,
   formatThaiDate,
@@ -44,7 +45,7 @@ import {
   upsertMediaFileTx,
   deleteMediaFileTx,
 } from '../lib/firestoreService';
-import { ImageWithFallback, Modal } from './SharedUI';
+import { ImageWithFallback, Modal, useResolvedMediaSrc } from './SharedUI';
 import { UniversalVideoPlayer } from './MediaComponents';
 
 const VIDEO_CATEGORIES: MediaCategory[] = [
@@ -300,7 +301,7 @@ export const AdminVideosView: React.FC<{
           ? 'youtube'
           : parsedFinal.kind === 'facebook'
           ? 'facebook'
-          : finalUrl.startsWith('/uploads/')
+          : finalUrl.startsWith('/uploads/') || finalUrl.startsWith('/fb-media/')
           ? 'upload'
           : 'external';
 
@@ -351,6 +352,22 @@ export const AdminVideosView: React.FC<{
 
   const activePreviewUrl = localPreviewUrl || form.url;
   const activePoster = posterPreviewUrl || form.thumbnailUrl;
+  const {
+    resolvedSrc: resolvedPreviewVideo,
+    canRetryBlob: canRetryPreviewVideo,
+    retryWithBlob: retryPreviewVideoBlob,
+  } = useResolvedMediaSrc(
+    activePreviewUrl && !activePreviewUrl.startsWith('blob:') ? activePreviewUrl : ''
+  );
+  const { resolvedSrc: resolvedPreviewPoster } = useResolvedMediaSrc(
+    activePoster && !activePoster.startsWith('blob:') ? activePoster : ''
+  );
+  const effectivePreviewVideoUrl = activePreviewUrl.startsWith('blob:')
+    ? activePreviewUrl
+    : resolvedPreviewVideo;
+  const effectivePreviewPosterUrl = activePoster.startsWith('blob:')
+    ? activePoster
+    : resolvedPreviewPoster;
 
   return (
     <div className="space-y-6">
@@ -588,12 +605,15 @@ export const AdminVideosView: React.FC<{
                 />
               </label>
 
-              {activePreviewUrl && (
+              {activePreviewUrl && effectivePreviewVideoUrl && (
                 <div className="space-y-2">
                   <p className="text-xs font-semibold text-slate-700">ตัวอย่างวิดีโอก่อนบันทึก</p>
                   <video
-                    src={activePreviewUrl}
-                    poster={activePoster || undefined}
+                    src={effectivePreviewVideoUrl}
+                    poster={effectivePreviewPosterUrl || undefined}
+                    onError={() => {
+                      if (canRetryPreviewVideo) retryPreviewVideoBlob();
+                    }}
                     controls
                     className="w-full max-h-64 rounded-xl bg-black border border-slate-200"
                   />
@@ -685,9 +705,9 @@ export const AdminVideosView: React.FC<{
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">ภาพปกวิดีโอ (Poster)</label>
               <div className="flex items-center gap-2">
-                {activePoster && (
+                {activePoster && effectivePreviewPosterUrl && (
                   <img
-                    src={activePoster}
+                    src={effectivePreviewPosterUrl}
                     alt="Video Poster"
                     className="w-16 h-10 object-cover rounded border border-slate-200 shrink-0"
                   />
@@ -787,6 +807,10 @@ export const AdminMediaLibraryView: React.FC<{
   const [uploadingPct, setUploadingPct] = useState<number | null>(null);
 
   const [previewItem, setPreviewItem] = useState<MediaFile | null>(null);
+  const { resolvedSrc: resolvedPreviewDocUrl } = useResolvedMediaSrc(
+    previewItem?.mediaType === 'document' ? previewItem.url : '',
+    { forceBlob: true }
+  );
   const [editing, setEditing] = useState<MediaFile | null>(null);
   const [editForm, setEditForm] = useState({
     title: '',
@@ -1233,6 +1257,7 @@ export const AdminMediaLibraryView: React.FC<{
                             download
                             target="_blank"
                             rel="noopener noreferrer"
+                            onClick={(e) => handleSmartMediaDownload(e, m.url, m.fileName)}
                             title="ดาวน์โหลดไฟล์"
                             className="p-1.5 text-[#0B1F3A] hover:bg-slate-100 rounded cursor-pointer"
                           >
@@ -1294,14 +1319,29 @@ export const AdminMediaLibraryView: React.FC<{
             )}
             {previewItem.mediaType === 'document' && isSafeUrl(previewItem.url) && (
               <div className="space-y-3">
-                <iframe
-                  src={previewItem.url}
-                  title={previewItem.title}
-                  className="w-full h-[65vh] rounded-xl border border-slate-200 bg-slate-50"
-                />
-                <div className="flex justify-end">
+                {resolvedPreviewDocUrl ? (
+                  <iframe
+                    src={resolvedPreviewDocUrl}
+                    title={previewItem.title}
+                    className="w-full h-[65vh] rounded-xl border border-slate-200 bg-slate-50"
+                  />
+                ) : (
+                  <div className="w-full h-[65vh] rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center text-sm text-slate-500">
+                    กำลังโหลดเอกสาร...
+                  </div>
+                )}
+                <div className="flex justify-end gap-2">
                   <a
-                    href={previewItem.url}
+                    href={buildDownloadUrl(previewItem.url, previewItem.fileName)}
+                    download
+                    onClick={(e) => handleSmartMediaDownload(e, previewItem.url, previewItem.fileName)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>ดาวน์โหลดเอกสาร</span>
+                  </a>
+                  <a
+                    href={resolvedPreviewDocUrl || previewItem.url}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0B1F3A] text-white text-xs font-semibold rounded-lg"

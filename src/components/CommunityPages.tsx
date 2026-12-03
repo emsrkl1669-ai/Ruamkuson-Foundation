@@ -30,8 +30,8 @@ import type {
   PhotoAlbum,
   AdminSectionId,
 } from '../types';
-import { buildDownloadUrl, formatThaiDate, isSafeUrl } from '../lib/api';
-import { PageHeader, ImageWithFallback, Modal } from './SharedUI';
+import { buildDownloadUrl, formatThaiDate, handleSmartMediaDownload, isSafeUrl } from '../lib/api';
+import { PageHeader, ImageWithFallback, Modal, useResolvedMediaSrc } from './SharedUI';
 import {
   LightboxGallery,
   MediaSlider,
@@ -55,6 +55,7 @@ export const NewsPage: React.FC<CommunityPagesProps> = ({
 }) => {
   const [selectedNews, setSelectedNews] = useState<NewsItem | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const { resolvedSrc: resolvedNewsPdfUrl } = useResolvedMediaSrc(selectedNews?.pdfUrl, { forceBlob: true });
 
   const sortedNews = useMemo(() => {
     return [...state.news].sort((a, b) => {
@@ -240,7 +241,7 @@ export const NewsPage: React.FC<CommunityPagesProps> = ({
             {selectedNews.pdfUrl && isSafeUrl(selectedNews.pdfUrl) && (
               <div className="pt-3 border-t border-slate-200 flex flex-wrap gap-3">
                 <a
-                  href={selectedNews.pdfUrl}
+                  href={resolvedNewsPdfUrl || selectedNews.pdfUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0B1F3A] text-white text-sm font-medium rounded-lg hover:bg-[#122D52]"
@@ -251,6 +252,13 @@ export const NewsPage: React.FC<CommunityPagesProps> = ({
                 <a
                   href={buildDownloadUrl(selectedNews.pdfUrl, `${selectedNews.title.slice(0, 40)}.pdf`)}
                   download
+                  onClick={(e) =>
+                    handleSmartMediaDownload(
+                      e,
+                      selectedNews.pdfUrl,
+                      `${selectedNews.title.slice(0, 40)}.pdf`
+                    )
+                  }
                   className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-medium rounded-lg"
                 >
                   <Download className="w-4 h-4" />
@@ -944,9 +952,15 @@ export const AnnualEventsPage: React.FC<CommunityPagesProps> = ({
             {selectedEvent.pdfUrl && isSafeUrl(selectedEvent.pdfUrl) && (
               <div className="pt-3 border-t border-slate-200">
                 <a
-                  href={selectedEvent.pdfUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  href={buildDownloadUrl(selectedEvent.pdfUrl, `${selectedEvent.title.slice(0, 40)}.pdf`)}
+                  download
+                  onClick={(e) =>
+                    handleSmartMediaDownload(
+                      e,
+                      selectedEvent.pdfUrl,
+                      `${selectedEvent.title.slice(0, 40)}.pdf`
+                    )
+                  }
                   className="inline-flex items-center gap-2 px-4 py-2 bg-[#0B1F3A] text-white text-sm font-medium rounded-lg"
                 >
                   <FileText className="w-4 h-4" />

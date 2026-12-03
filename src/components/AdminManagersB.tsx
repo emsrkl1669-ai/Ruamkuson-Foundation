@@ -42,6 +42,8 @@ import {
   deleteServerMediaFile,
   generateImageThumbnailFile,
   parseVideoEmbed,
+  buildDownloadUrl,
+  handleSmartMediaDownload,
   formatCurrency,
   formatFileSize,
   formatThaiDate,
@@ -70,7 +72,7 @@ import {
   updateContactTx,
   deleteContactTx,
 } from '../lib/firestoreService';
-import { ImageWithFallback, Modal, ReceiptModal } from './SharedUI';
+import { ImageWithFallback, Modal, ReceiptModal, useResolvedMediaSrc } from './SharedUI';
 import { UniversalVideoPlayer } from './MediaComponents';
 
 /* =========================================================
@@ -2897,10 +2899,14 @@ export const AdminVolunteersView: React.FC<{
   onRefresh: () => Promise<void>;
 }> = ({ state, actor, onRefresh }) => {
   const [editing, setEditing] = useState<VolunteerApplication | null>(null);
+  const [docPreview, setDocPreview] = useState<{ name: string; url: string } | null>(null);
   const [note, setNote] = useState('');
   const [status, setStatus] = useState<'pending' | 'approved' | 'rejected'>('pending');
   const [saving, setSaving] = useState(false);
   const [errMsg, setErrMsg] = useState('');
+
+  const { resolvedSrc: resolvedDocUrl } = useResolvedMediaSrc(docPreview?.url, { forceBlob: true });
+  const isPdfDoc = Boolean(docPreview?.url && /\.pdf(\?|$)/i.test(docPreview.url));
 
   const saveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2968,14 +2974,13 @@ export const AdminVolunteersView: React.FC<{
                     </td>
                     <td className="px-4 py-3">
                       {v.documentUrl && isSafeUrl(v.documentUrl) ? (
-                        <a
-                          href={v.documentUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-xs font-semibold text-blue-700 hover:underline"
+                        <button
+                          type="button"
+                          onClick={() => setDocPreview({ name: v.fullName, url: v.documentUrl })}
+                          className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
                         >
                           เปิดดูเอกสาร
-                        </a>
+                        </button>
                       ) : (
                         <span className="text-xs text-slate-400">-</span>
                       )}
@@ -3024,6 +3029,53 @@ export const AdminVolunteersView: React.FC<{
           </div>
         )}
       </div>
+
+      <Modal
+        open={Boolean(docPreview)}
+        onClose={() => setDocPreview(null)}
+        title={docPreview ? `เอกสารประกอบการสมัคร: ${docPreview.name}` : 'เอกสารประกอบการสมัคร'}
+        maxWidthClass="max-w-3xl"
+      >
+        {docPreview && (
+          <div className="space-y-4">
+            {isPdfDoc ? (
+              resolvedDocUrl ? (
+                <iframe
+                  src={resolvedDocUrl}
+                  title={`เอกสาร ${docPreview.name}`}
+                  className="w-full h-[65vh] rounded-xl border border-slate-200 bg-slate-50"
+                />
+              ) : (
+                <div className="w-full h-[65vh] rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center text-sm text-slate-500">
+                  กำลังโหลดเอกสาร...
+                </div>
+              )
+            ) : (
+              <ImageWithFallback
+                src={docPreview.url}
+                alt={`เอกสาร ${docPreview.name}`}
+                className="w-full max-h-[65vh] object-contain rounded-lg border border-slate-200"
+              />
+            )}
+            <div className="flex justify-end">
+              <a
+                href={buildDownloadUrl(docPreview.url, `volunteer-doc-${docPreview.name}`)}
+                download
+                onClick={(e) =>
+                  handleSmartMediaDownload(
+                    e,
+                    docPreview.url,
+                    `volunteer-doc-${docPreview.name}${isPdfDoc ? '.pdf' : ''}`
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0B1F3A] text-white text-xs font-semibold rounded-lg"
+              >
+                <span>ดาวน์โหลดเอกสาร</span>
+              </a>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <Modal open={Boolean(editing)} onClose={() => setEditing(null)} title="พิจารณาใบสมัครอาสาสมัคร">
         {editing && (

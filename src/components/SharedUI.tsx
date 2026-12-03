@@ -1,8 +1,85 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { X, ShieldCheck, Edit3, Image as ImageIcon, Printer } from 'lucide-react';
 import { isSafeUrl, formatCurrency, formatThaiDate } from '../lib/api';
+import { isCloudMediaUrl, resolveCloudMediaUrl } from '../lib/cloudMedia';
 import type { DonationRecord, SiteSettings } from '../types';
+
+export function useResolvedMediaSrc(
+  src?: string,
+  options?: { forceBlob?: boolean }
+): {
+  resolvedSrc: string;
+  resolving: boolean;
+  canRetryBlob: boolean;
+  retryWithBlob: () => void;
+} {
+  const clean = (src || '').trim();
+  const isCloud = isCloudMediaUrl(clean);
+  const swActive =
+    typeof navigator !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    Boolean(navigator.serviceWorker.controller);
+
+  const shouldUseBlobImmediately = isCloud && (Boolean(options?.forceBlob) || !swActive);
+  const [blobState, setBlobState] = useState<{ source: string; resolved: string }>({
+    source: '',
+    resolved: '',
+  });
+  const [forcedSource, setForcedSource] = useState<string>('');
+  const [resolving, setResolving] = useState(false);
+
+  const needsBlobFetch = isCloud && (shouldUseBlobImmediately || forcedSource === clean);
+
+  useEffect(() => {
+    if (!needsBlobFetch || !clean) {
+      setResolving(false);
+      return;
+    }
+    if (blobState.source === clean && blobState.resolved) {
+      setResolving(false);
+      return;
+    }
+    let cancelled = false;
+    setResolving(true);
+    resolveCloudMediaUrl(clean)
+      .then((objUrl) => {
+        if (!cancelled) {
+          setBlobState({ source: clean, resolved: objUrl });
+          setResolving(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setResolving(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [clean, needsBlobFetch, blobState.source, blobState.resolved]);
+
+  const retryWithBlob = useCallback(() => {
+    if (isCloud && clean) {
+      setForcedSource(clean);
+    }
+  }, [isCloud, clean]);
+
+  if (!clean) {
+    return { resolvedSrc: '', resolving: false, canRetryBlob: false, retryWithBlob };
+  }
+
+  if (!isCloud) {
+    return { resolvedSrc: clean, resolving: false, canRetryBlob: false, retryWithBlob };
+  }
+
+  if (needsBlobFetch) {
+    const ready = blobState.source === clean ? blobState.resolved : '';
+    return { resolvedSrc: ready, resolving, canRetryBlob: false, retryWithBlob };
+  }
+
+  return { resolvedSrc: clean, resolving: false, canRetryBlob: true, retryWithBlob };
+}
 
 interface ImageWithFallbackProps {
   src?: string;
@@ -20,6 +97,7 @@ export const ImageWithFallback: React.FC<ImageWithFallbackProps> = ({
   fallbackIcon,
 }) => {
   const [failed, setFailed] = useState(false);
+  const { resolvedSrc, resolving, canRetryBlob, retryWithBlob } = useResolvedMediaSrc(src);
 
   useEffect(() => {
     setFailed(false);
@@ -41,12 +119,29 @@ export const ImageWithFallback: React.FC<ImageWithFallbackProps> = ({
     );
   }
 
+  if (!resolvedSrc) {
+    return (
+      <div
+        className={`flex flex-col items-center justify-center bg-slate-100 text-slate-400 border border-slate-200 ${resolving ? 'animate-pulse' : ''} ${className}`}
+        aria-label={alt}
+      >
+        {fallbackIcon || <ImageIcon className="w-7 h-7 text-slate-300" />}
+      </div>
+    );
+  }
+
   return (
     <img
-      src={src}
+      src={resolvedSrc}
       alt={alt}
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onError={() => {
+        if (canRetryBlob) {
+          retryWithBlob();
+        } else {
+          setFailed(true);
+        }
+      }}
       className={className}
     />
   );

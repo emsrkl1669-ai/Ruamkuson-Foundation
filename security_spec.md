@@ -21,3 +21,6 @@
 10. **Client Timestamp Forgery**: Creating `/audit_logs/{id}` with backdated `timestamp` instead of `request.time` -> blocked (`incoming().timestamp == request.time`).
 11. **Array Exhaustion (Denial of Wallet)**: Creating `/news/{id}` with `galleryUrls` containing > 30 items or non-string entries -> blocked by `galleryUrls.size() <= 30` and first-element type guard.
 12. **Visitor Counter Manipulation**: Public user setting `visitorCount` to `999999` or negative -> blocked by `incoming().visitorCount == existing().visitorCount + 1`.
+13. **Cloud Media Spoofing & Oversized Chunk Attack**: Public unauthenticated upload claiming video MIME or exceeding 15MB/35 chunks, or orphan chunk without existing `/media_blobs/{blobId}`, or chunk overwrite (`update`) -> blocked by `isValidMediaBlob`, `isValidMediaBlobChunk`, `exists(...)` parent check, and `allow update: if false`.
+14. **Cloud Slip/Document Enumeration**: Public `list` query against `/media_blobs` or `get` on `isPublicUpload == true` confidential slips/docs -> blocked by `allow list: if isAnyAdmin()` and `allow get` gate.
+

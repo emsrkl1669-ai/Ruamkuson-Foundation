@@ -425,6 +425,32 @@ service cloud.firestore {
         && isBoundedString(data.createdAt, 1, 40);
     }
 
+    function isValidMediaBlob(data) {
+      return data.keys().hasAll(['id', 'fileName', 'mimeType', 'ext', 'totalSize', 'chunkSize', 'chunkCount', 'isPublicUpload', 'uploadedBy', 'createdAt'])
+        && data.keys().hasOnly(['id', 'fileName', 'mimeType', 'ext', 'totalSize', 'chunkSize', 'chunkCount', 'isPublicUpload', 'uploadedBy', 'createdAt'])
+        && isValidId(data.id)
+        && isBoundedString(data.fileName, 1, 250)
+        && data.mimeType in [
+          'image/jpeg', 'image/png', 'image/webp', 'application/pdf',
+          'video/mp4', 'video/quicktime', 'video/x-msvideo', 'video/webm'
+        ]
+        && data.ext in ['.jpg', '.png', '.webp', '.pdf', '.mp4', '.mov', '.avi', '.webm']
+        && data.chunkSize is int && data.chunkSize >= 65536 && data.chunkSize <= 524288
+        && data.totalSize is int && data.totalSize >= 1 && data.totalSize <= 62914560
+        && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 140
+        && data.isPublicUpload is bool
+        && isBoundedString(data.uploadedBy, 0, 160)
+        && isBoundedString(data.createdAt, 1, 40);
+    }
+
+    function isValidMediaBlobChunk(data) {
+      return data.keys().hasAll(['blobId', 'index', 'data'])
+        && data.keys().hasOnly(['blobId', 'index', 'data'])
+        && isValidId(data.blobId)
+        && data.index is int && data.index >= 0 && data.index < 140
+        && isBoundedString(data.data, 1, 720000);
+    }
+
     // 4. Connection Test Document (Public boot connectivity check)
     match /test/connection {
       allow get: if true;
@@ -771,6 +797,55 @@ service cloud.firestore {
         && incoming().id == errorId;
       allow update: if false;
       allow delete: if isValidId(errorId) && isSuperAdmin();
+    }
+
+    // 10. Cloud Media Storage (Domain-independent fallback uploads & streaming chunks)
+    match /media_blobs/{blobId} {
+      allow get: if isValidId(blobId) && (resource.data.isPublicUpload == false || isAnyAdmin());
+      allow list: if isAnyAdmin();
+      allow create: if isValidId(blobId)
+        && isValidMediaBlob(incoming())
+        && incoming().id == blobId
+        && (
+          (
+            incoming().isPublicUpload == true
+            && incoming().ext in ['.jpg', '.png', '.webp', '.pdf']
+            && incoming().mimeType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+            && incoming().totalSize <= 15728640
+            && incoming().chunkCount <= 35
+          )
+          || (
+            incoming().isPublicUpload == false
+            && isAnyAdmin()
+          )
+        );
+      allow update: if false;
+      allow delete: if isValidId(blobId) && isAnyAdmin();
+
+      match /chunks/{chunkIdx} {
+        allow get: if isValidId(blobId)
+          && isValidId(chunkIdx)
+          && chunkIdx.matches('^[0-9]{1,3}$')
+          && exists(/databases/$(database)/documents/media_blobs/$(blobId))
+          && (
+            get(/databases/$(database)/documents/media_blobs/$(blobId)).data.isPublicUpload == false
+            || isAnyAdmin()
+          );
+        allow list: if isAnyAdmin();
+        allow create: if isValidId(blobId)
+          && isValidId(chunkIdx)
+          && chunkIdx.matches('^[0-9]{1,3}$')
+          && isValidMediaBlobChunk(incoming())
+          && incoming().blobId == blobId
+          && exists(/databases/$(database)/documents/media_blobs/$(blobId))
+          && incoming().index < get(/databases/$(database)/documents/media_blobs/$(blobId)).data.chunkCount
+          && (
+            get(/databases/$(database)/documents/media_blobs/$(blobId)).data.isPublicUpload == true
+            || isAnyAdmin()
+          );
+        allow update: if false;
+        allow delete: if isValidId(blobId) && isValidId(chunkIdx) && isAnyAdmin();
+      }
     }
   }
 }

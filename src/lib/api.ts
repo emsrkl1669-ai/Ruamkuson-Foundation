@@ -1,4 +1,11 @@
 import { auth } from './firebase';
+import {
+  CLOUD_MEDIA_URL_PREFIX,
+  deleteCloudMediaBlob,
+  downloadCloudMediaFile,
+  isCloudMediaUrl,
+  uploadFileToFirestoreCloud,
+} from './cloudMedia';
 import type { StaffMember } from '../types';
 
 export class ApiError extends Error {
@@ -7,6 +14,61 @@ export class ApiError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+class MissingUploadBackendError extends Error {
+  constructor() {
+    super('UPLOAD_BACKEND_UNAVAILABLE');
+  }
+}
+
+let cachedUploadBackendAvailable: boolean | null = null;
+let uploadBackendProbeInFlight: Promise<boolean> | null = null;
+
+function isMissingBackendResponse(status: number, rawBody: string, contentType?: string | null): boolean {
+  if (status === 404 || status === 405) return true;
+  const ct = (contentType || '').toLowerCase();
+  if (ct.includes('text/html')) return true;
+  if (/^\s*<!doctype\s+html|^\s*<html/i.test(rawBody || '')) return true;
+  return false;
+}
+
+async function hasExpressUploadBackend(): Promise<boolean> {
+  if (cachedUploadBackendAvailable !== null) {
+    return cachedUploadBackendAvailable;
+  }
+  if (uploadBackendProbeInFlight) {
+    return uploadBackendProbeInFlight;
+  }
+
+  uploadBackendProbeInFlight = (async () => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+    try {
+      const res = await fetch('/api/health', {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller?.signal,
+      });
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.toLowerCase().includes('application/json')) {
+        cachedUploadBackendAvailable = false;
+        return false;
+      }
+      const json = (await res.json()) as { ok?: boolean; storageDir?: string };
+      const available = Boolean(json && json.ok === true && json.storageDir);
+      cachedUploadBackendAvailable = available;
+      return available;
+    } catch {
+      cachedUploadBackendAvailable = false;
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+      uploadBackendProbeInFlight = null;
+    }
+  })();
+
+  return uploadBackendProbeInFlight;
 }
 
 export interface UploadedFileResult {
@@ -147,9 +209,6 @@ function delayMs(ms: number): Promise<void> {
 }
 
 function parseServerUploadError(status: number, rawText: string, fallback: string): string {
-  if (status === 404 || status === 405) {
-    return `ไม่พบเซิร์ฟเวอร์สำหรับอัปโหลดไฟล์บนโดเมนนี้ (HTTP ${status}) กรุณาใช้งานระบบหลังบ้านผ่านเซิร์ฟเวอร์หลักที่มี Node.js Backend หรือแนบลิงก์ YouTube/Facebook แทน`;
-  }
   if (rawText) {
     try {
       const parsed = JSON.parse(rawText);
@@ -192,7 +251,16 @@ async function uploadFormData<T>(
         cache: 'no-store',
       });
 
+      const ct = res.headers.get('content-type') || '';
       if (res.ok) {
+        if (!ct.toLowerCase().includes('application/json')) {
+          const text = await res.text().catch(() => '');
+          if (isMissingBackendResponse(res.status, text, ct)) {
+            cachedUploadBackendAvailable = false;
+            throw new MissingUploadBackendError();
+          }
+          return JSON.parse(text) as T;
+        }
         return (await res.json()) as T;
       }
 
@@ -202,6 +270,10 @@ async function uploadFormData<T>(
       }
 
       const raw = await res.text().catch(() => '');
+      if (isMissingBackendResponse(res.status, raw, ct)) {
+        cachedUploadBackendAvailable = false;
+        throw new MissingUploadBackendError();
+      }
       const msg = parseServerUploadError(res.status, raw, `เกิดข้อผิดพลาดในการอัปโหลด (${res.status})`);
       if (isRetryableUploadStatus(res.status) && attempt + 1 < maxAttempts) {
         await delayMs(500);
@@ -209,6 +281,7 @@ async function uploadFormData<T>(
       }
       throw new ApiError(msg, res.status);
     } catch (err) {
+      if (err instanceof MissingUploadBackendError) throw err;
       if (err instanceof ApiError) throw err;
       if (attempt + 1 < maxAttempts) {
         await delayMs(500);
@@ -244,6 +317,9 @@ function sendSingleChunkXhr(
       if (xhr.status >= 200 && xhr.status < 300) {
         onChunkLoaded(chunkBlob.size);
         resolve();
+      } else if (isMissingBackendResponse(xhr.status, xhr.responseText || '', xhr.getResponseHeader('content-type'))) {
+        cachedUploadBackendAvailable = false;
+        reject(new MissingUploadBackendError());
       } else {
         const msg = parseServerUploadError(
           xhr.status,
@@ -274,7 +350,16 @@ async function fetchJsonWithRetry<T>(
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const res = await fetch(url, initBuilder(currentToken));
+      const ct = res.headers.get('content-type') || '';
       if (res.ok) {
+        if (!ct.toLowerCase().includes('application/json')) {
+          const text = await res.text().catch(() => '');
+          if (isMissingBackendResponse(res.status, text, ct)) {
+            cachedUploadBackendAvailable = false;
+            throw new MissingUploadBackendError();
+          }
+          return { data: JSON.parse(text) as T, token: currentToken };
+        }
         return { data: (await res.json()) as T, token: currentToken };
       }
       if (res.status === 401 && !refreshedOn401) {
@@ -283,6 +368,10 @@ async function fetchJsonWithRetry<T>(
         continue;
       }
       const raw = await res.text().catch(() => '');
+      if (isMissingBackendResponse(res.status, raw, ct)) {
+        cachedUploadBackendAvailable = false;
+        throw new MissingUploadBackendError();
+      }
       const msg = parseServerUploadError(res.status, raw, `${fallbackError} (${res.status})`);
       if (isRetryableUploadStatus(res.status) && attempt < 2) {
         await delayMs(450 * (attempt + 1));
@@ -290,6 +379,7 @@ async function fetchJsonWithRetry<T>(
       }
       throw new ApiError(msg, res.status);
     } catch (err) {
+      if (err instanceof MissingUploadBackendError) throw err;
       if (err instanceof ApiError) throw err;
       if (attempt < 2) {
         await delayMs(450 * (attempt + 1));
@@ -415,7 +505,13 @@ function sendSingleFileXhrOnce(
     };
 
     xhr.onload = () => {
+      const ct = xhr.getResponseHeader('content-type') || '';
       if (xhr.status >= 200 && xhr.status < 300) {
+        if (isMissingBackendResponse(xhr.status, xhr.responseText || '', ct)) {
+          cachedUploadBackendAvailable = false;
+          reject(new MissingUploadBackendError());
+          return;
+        }
         try {
           const parsed = JSON.parse(xhr.responseText || '{}');
           onProgress?.(100);
@@ -423,6 +519,9 @@ function sendSingleFileXhrOnce(
         } catch {
           reject(new ApiError('รูปแบบข้อมูลตอบกลับจากเซิร์ฟเวอร์ไม่ถูกต้อง', xhr.status));
         }
+      } else if (isMissingBackendResponse(xhr.status, xhr.responseText || '', ct)) {
+        cachedUploadBackendAvailable = false;
+        reject(new MissingUploadBackendError());
       } else {
         const msg = parseServerUploadError(
           xhr.status,
@@ -475,6 +574,18 @@ export async function uploadAdminFile(file: File): Promise<UploadedFileResult> {
   return uploadAdminFileWithProgress(file);
 }
 
+async function uploadViaCloudWithFriendlyError(
+  file: File,
+  isPublicUpload: boolean,
+  onProgress?: (pct: number) => void
+): Promise<UploadedFileResult> {
+  try {
+    return await uploadFileToFirestoreCloud(file, { isPublicUpload, onProgress });
+  } catch (err) {
+    throw new ApiError(extractErrorMessage(err, 'อัปโหลดไฟล์ขึ้นระบบคลาวด์ไม่สำเร็จ กรุณาลองใหม่'), 400);
+  }
+}
+
 export async function uploadAdminFileWithProgress(
   rawFile: File,
   onProgress?: (pct: number) => void
@@ -489,16 +600,31 @@ export async function uploadAdminFileWithProgress(
   const file = normalizeUploadFile(rawFile);
   const token = await getValidAdminToken(false);
 
-  if (file.size > CHUNK_UPLOAD_THRESHOLD_BYTES) {
-    return uploadAdminFileChunked(file, token, onProgress);
+  const backendReady = await hasExpressUploadBackend();
+  if (!backendReady) {
+    return uploadViaCloudWithFriendlyError(file, false, onProgress);
   }
 
   try {
-    return await uploadAdminFileSingleXhr(file, token, onProgress);
+    if (file.size > CHUNK_UPLOAD_THRESHOLD_BYTES) {
+      return await uploadAdminFileChunked(file, token, onProgress);
+    }
+
+    try {
+      return await uploadAdminFileSingleXhr(file, token, onProgress);
+    } catch (err) {
+      if (err instanceof MissingUploadBackendError) {
+        throw err;
+      }
+      if (err instanceof ApiError && err.status === 413) {
+        const freshToken = await getValidAdminToken(false);
+        return await uploadAdminFileChunked(file, freshToken, onProgress);
+      }
+      throw err;
+    }
   } catch (err) {
-    if (err instanceof ApiError && err.status === 413) {
-      const freshToken = await getValidAdminToken(false);
-      return uploadAdminFileChunked(file, freshToken, onProgress);
+    if (err instanceof MissingUploadBackendError) {
+      return uploadViaCloudWithFriendlyError(file, false, onProgress);
     }
     throw err;
   }
@@ -547,13 +673,32 @@ export async function uploadPublicFile(
     throw new ApiError('ไฟล์มีขนาดใหญ่เกิน 15MB กรุณาย่อขนาดไฟล์ก่อนอัปโหลด', 413);
   }
   const file = normalizeUploadFile(rawFile);
+
+  const backendReady = await hasExpressUploadBackend();
+  if (!backendReady) {
+    return uploadViaCloudWithFriendlyError(file, true);
+  }
+
   const fd = new FormData();
   fd.append('file', file);
-  return uploadFormData<UploadedFileResult>(endpoint, fd, false);
+  try {
+    return await uploadFormData<UploadedFileResult>(endpoint, fd, false);
+  } catch (err) {
+    if (err instanceof MissingUploadBackendError) {
+      return uploadViaCloudWithFriendlyError(file, true);
+    }
+    throw err;
+  }
 }
 
 export async function deleteServerMediaFile(url: string): Promise<void> {
-  if (!url || !url.startsWith('/uploads/')) return;
+  if (!url) return;
+  if (isCloudMediaUrl(url)) {
+    await deleteCloudMediaBlob(url);
+    return;
+  }
+  if (!url.startsWith('/uploads/')) return;
+  if (cachedUploadBackendAvailable === false) return;
   const user = auth.currentUser;
   if (!user) return;
   try {
@@ -721,7 +866,7 @@ export function parseVideoEmbed(rawUrl: string): {
 } {
   const url = (rawUrl || '').trim();
   if (!url) return { kind: 'upload', embedUrl: '' };
-  if (url.startsWith('/uploads/') || url.startsWith('/assets/')) {
+  if (url.startsWith('/uploads/') || url.startsWith(CLOUD_MEDIA_URL_PREFIX) || url.startsWith('/assets/')) {
     return { kind: 'upload', embedUrl: url };
   }
 
@@ -773,11 +918,21 @@ export function parseVideoEmbed(rawUrl: string): {
 
 export function buildDownloadUrl(url: string, filename?: string): string {
   if (!isSafeUrl(url)) return '#';
-  if (url.startsWith('/uploads/')) {
+  if (url.startsWith('/uploads/') || url.startsWith(CLOUD_MEDIA_URL_PREFIX)) {
     const cleanName = filename ? `&name=${encodeURIComponent(filename)}` : '';
     return `${url}?download=1${cleanName}`;
   }
   return url;
+}
+
+export function handleSmartMediaDownload(
+  e: { preventDefault: () => void },
+  url: string,
+  filename?: string
+): void {
+  if (!isCloudMediaUrl(url)) return;
+  e.preventDefault();
+  void downloadCloudMediaFile(url, filename);
 }
 
 export function formatFileSize(bytes?: number): string {
@@ -828,7 +983,13 @@ export function formatThaiDate(dateStr?: string): string {
 
 export function isSafeUrl(url?: string): boolean {
   if (!url) return false;
-  if (url.startsWith('/assets/') || url.startsWith('/uploads/')) return true;
+  if (
+    url.startsWith('/assets/') ||
+    url.startsWith('/uploads/') ||
+    url.startsWith(CLOUD_MEDIA_URL_PREFIX)
+  ) {
+    return true;
+  }
   try {
     const parsed = new URL(url);
     return parsed.protocol === 'http:' || parsed.protocol === 'https:';

@@ -16,6 +16,7 @@ import {
   formatDuration,
   formatFileSize,
   formatThaiDate,
+  handleSmartMediaDownload,
 } from '../lib/api';
 import { incrementMediaViewCount } from '../lib/firestoreService';
 import { PageHeader, ImageWithFallback } from './SharedUI';
@@ -272,6 +273,7 @@ export const VideosPage: React.FC<{
                           <a
                             href={buildDownloadUrl(activeVideo.url, activeVideo.fileName)}
                             download
+                            onClick={(e) => handleSmartMediaDownload(e, activeVideo.url, activeVideo.fileName)}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg"
                           >
                             <Download className="w-3.5 h-3.5" />

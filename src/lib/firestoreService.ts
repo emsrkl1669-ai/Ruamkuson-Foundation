@@ -88,7 +88,13 @@ function sanitizeSafeUrl(input: unknown, maxLen = 1000): string {
   if (typeof input !== 'string') return '';
   const trimmed = input.trim().slice(0, maxLen);
   if (!trimmed) return '';
-  if (trimmed.startsWith('/assets/') || trimmed.startsWith('/uploads/')) return trimmed;
+  if (
+    trimmed.startsWith('/assets/') ||
+    trimmed.startsWith('/uploads/') ||
+    trimmed.startsWith('/fb-media/')
+  ) {
+    return trimmed;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
@@ -1537,7 +1543,8 @@ export async function addGalleryItemsTx(
       allowDownload,
       uploadedBy: sanitizeStr(actor.fullName || actor.email, 160),
       uploadedAt: nowIso,
-      sourceKind: imageUrl.startsWith('/uploads/') ? 'upload' : 'external',
+      sourceKind:
+        imageUrl.startsWith('/uploads/') || imageUrl.startsWith('/fb-media/') ? 'upload' : 'external',
     });
   }
 
@@ -1708,7 +1715,7 @@ export async function upsertMediaFileTx(
     sourceKind:
       input.sourceKind ||
       editing?.sourceKind ||
-      (cleanUrl.startsWith('/uploads/') ? 'upload' : 'external'),
+      (cleanUrl.startsWith('/uploads/') || cleanUrl.startsWith('/fb-media/') ? 'upload' : 'external'),
   };
 
   const audit = buildAuditDoc(
